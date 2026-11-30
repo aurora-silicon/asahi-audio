@@ -1,0 +1,72 @@
+{
+  "node.description": "MacBook Pro J714 Headphones",
+  "media.name": "MacBook Pro J714 Headphones",
+  "filter.graph": {
+    "nodes": [
+      { "type": "builtin", "label": "linear", "name": "vinL",    "control": { "Mult": 1.0, "Add": 0.0 } },
+      { "type": "builtin", "label": "clamp",  "name": "vclampL", "control": { "Min": 0.0, "Max": 1.0 } },
+      { "type": "builtin", "label": "log",    "name": "vlogL",   "control": { "Base": 10.0, "M1": 1.0, "M2": 0.5 } },
+      { "type": "builtin", "label": "exp",    "name": "vsqrtL",  "control": { "Base": 10.0 } },
+      { "type": "builtin", "label": "linear", "name": "vdbL",    "control": { "Mult": 3.175, "Add": -3.175 } },
+      { "type": "builtin", "label": "exp",    "name": "vgainL",  "control": { "Base": 10.0 } },
+      { "type": "builtin", "label": "linear", "name": "gainL",   "control": { "Add": 0.0 } },
+
+      { "type": "builtin", "label": "linear", "name": "vinR",    "control": { "Mult": 1.0, "Add": 0.0 } },
+      { "type": "builtin", "label": "clamp",  "name": "vclampR", "control": { "Min": 0.0, "Max": 1.0 } },
+      { "type": "builtin", "label": "log",    "name": "vlogR",   "control": { "Base": 10.0, "M1": 1.0, "M2": 0.5 } },
+      { "type": "builtin", "label": "exp",    "name": "vsqrtR",  "control": { "Base": 10.0 } },
+      { "type": "builtin", "label": "linear", "name": "vdbR",    "control": { "Mult": 3.175, "Add": -3.175 } },
+      { "type": "builtin", "label": "exp",    "name": "vgainR",  "control": { "Base": 10.0 } },
+      { "type": "builtin", "label": "linear", "name": "gainR",   "control": { "Add": 0.0 } }
+    ],
+    "links": [
+      { "output": "vinL:Notify",    "input": "vclampL:Control" },
+      { "output": "vclampL:Notify", "input": "vlogL:Control" },
+      { "output": "vlogL:Notify",   "input": "vsqrtL:Control" },
+      { "output": "vsqrtL:Notify",  "input": "vdbL:Control" },
+      { "output": "vdbL:Notify",    "input": "vgainL:Control" },
+      { "output": "vgainL:Notify",  "input": "gainL:Mult" },
+
+      { "output": "vinR:Notify",    "input": "vclampR:Control" },
+      { "output": "vclampR:Notify", "input": "vlogR:Control" },
+      { "output": "vlogR:Notify",   "input": "vsqrtR:Control" },
+      { "output": "vsqrtR:Notify",  "input": "vdbR:Control" },
+      { "output": "vdbR:Notify",    "input": "vgainR:Control" },
+      { "output": "vgainR:Notify",  "input": "gainR:Mult" }
+    ],
+    "inputs": [ "gainL:In", "gainR:In" ],
+    "outputs": [ "gainL:Out", "gainR:Out" ],
+    "capture.volumes": [
+      { "control": "vinL:Add", "min": 0.0, "max": 1.0, "scale": "cubic" },
+      { "control": "vinR:Add", "min": 0.0, "max": 1.0, "scale": "cubic" }
+    ]
+  },
+  "capture.props": {
+    "node.name": "audio_effect.j714-headphones",
+    "media.class": "Audio/Sink",
+    "audio.channels": 2,
+    "audio.position": [ "FL", "FR" ],
+    "device.api": "dsp",
+    "node.virtual": false,
+    "priority.session": 1100,
+    "priority.driver": 1100,
+    "state.default-volume": 0.015625,
+    "state.restore-props": false,
+    "asahi.restore-props": true,
+    "device.icon-name": "audio-headphones"
+  },
+  "playback.props": {
+    "node.name": "effect_output.j714-headphones",
+    "node.description": "MacBook Pro J714 Headphones DSP Out",
+    "media.name": "MacBook Pro J714 Headphones DSP Out",
+    "target.object": "alsa_output.platform-sound.HiFi__Headphones__sink",
+    "node.dont-fallback": true,
+    "node.dont-move": true,
+    "node.passive": true,
+    "stream.dont-remix": true,
+    "state.restore-props": false,
+    "state.restore-target": false,
+    "audio.channels": 2,
+    "audio.position": [ "FL", "FR" ]
+  }
+}
