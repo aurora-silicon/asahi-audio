@@ -1,6 +1,6 @@
 {
-  "node.description": "MacBook Pro J714 Headphones",
-  "media.name": "MacBook Pro J714 Headphones",
+  "node.description": "MacBook Pro Headphones",
+  "media.name": "MacBook Pro Headphones",
   "filter.graph": {
     "nodes": [
       { "type": "builtin", "label": "linear", "name": "vinL",    "control": { "Mult": 1.0, "Add": 0.0 } },
@@ -57,8 +57,8 @@
   },
   "playback.props": {
     "node.name": "effect_output.j714-headphones",
-    "node.description": "MacBook Pro J714 Headphones DSP Out",
-    "media.name": "MacBook Pro J714 Headphones DSP Out",
+    "node.description": "MacBook Pro Headphones DSP Out",
+    "media.name": "MacBook Pro Headphones DSP Out",
     "target.object": "alsa_output.platform-sound.HiFi__Headphones__sink",
     "node.dont-fallback": true,
     "node.dont-move": true,
