@@ -34,9 +34,14 @@
 -- A jack node that sets asahi.headphones.filter-path plays at the DAC's full
 -- scale behind its filter. It is never a candidate for the default sink,
 -- and neither is a filter sink that is not ready (a failed one is unloaded).
+-- While such a jack is plugged, this Mac's own speakers are no candidate
+-- either, nor the best target of a stream that names no target: until its
+-- filter is ready (and after the filter failed, until the next plug), the
+-- sound waits instead of going to the speakers with headphones in.
 
 cutils = require ("common-utils")
 hutils = require ("asahi-headphone-utils")
+lutils = require ("linking-utils")
 log = Log.open_topic ("s-default-nodes")
 
 LAW_PROP = "asahi.headphones.filter-path"
@@ -348,8 +353,44 @@ SimpleEventHook {
   end
 }:register ()
 
+-- a jack behind a volume-law filter has something plugged into it
+function lawJackPlugged ()
+  for node in nodes_om:iterate () do
+    if node.properties [LAW_PROP] and node.properties ["media.class"] == "Audio/Sink" then
+      local device = deviceOf (node)
+      if device and jackPlugged (device, node) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+-- this Mac's own speakers: a speaker graph or speakerguardd v2 stage in
+-- front of them, or the card's speaker node itself (never a Bluetooth or
+-- USB sink, whatever its icon)
+function builtinSpeakers (props)
+  local name = tostring (props ["node.name"] or "")
+  local icon = props ["device.icon-name"]
+  if props ["media.class"] ~= "Audio/Sink" then
+    return false
+  end
+  if props ["sgv2.machine"] then
+    return true
+  end
+  if name:find ("^alsa_output%.platform%-sound%.") then
+    return icon == "audio-speakers" or name:find ("Speaker") ~= nil
+  end
+  return props ["device.api"] == "dsp" and icon == "audio-speakers"
+end
+
 -- never offer a jack node that sits behind a volume-law filter as default,
--- nor a volume-law filter sink that is not ready
+-- nor a volume-law filter sink that is not ready; and while such a jack is
+-- plugged, never this Mac's speakers either. With headphones in, a filter
+-- that is not ready yet, has lost readiness or has failed must not hand
+-- the default to the speakers: the sound waits (or goes to a sink that is
+-- not built in) until the filter is ready, as the speakers leave the
+-- output list on macOS while the jack is in use.
 SimpleEventHook {
   name = "default-nodes/asahi-skip-volume-law-jack",
   before = { "default-nodes/find-selected-default-node",
@@ -368,9 +409,14 @@ SimpleEventHook {
     end
     local kept = {}
     local skipped = false
+    local plugged_law = lawJackPlugged ()
     for _, props in ipairs (available) do
       local name = props ["node.name"]
-      if props [LAW_PROP] then
+      if plugged_law and builtinSpeakers (props) then
+        log:debug ("not a default candidate while the jack is plugged: " ..
+            tostring (name))
+        skipped = true
+      elseif props [LAW_PROP] then
         log:debug ("not a default candidate: " .. tostring (name))
         skipped = true
       elseif props [GEN_PROP] and
@@ -384,5 +430,48 @@ SimpleEventHook {
     if skipped then
       event:set_data ("available-nodes", Json.Array (kept))
     end
+  end
+}:register ()
+
+-- with no default sink, WirePlumber still links a stream to the best
+-- target it finds: while a jack behind a volume-law filter is plugged, that
+-- target is never this Mac's speakers, unless the stream (or the user, by
+-- moving it) named them. A stream left without a target waits as it does
+-- when there is no sink at all, and is linked once the filter is ready (or
+-- the jack is unplugged).
+SimpleEventHook {
+  name = "linking/asahi-jack-plugged-no-speakers",
+  after = { "linking/find-defined-target",
+            "linking/find-audio-group-target",
+            "linking/find-filter-target",
+            "linking/find-media-role-target",
+            "linking/find-media-role-sink-target",
+            "linking/find-default-target",
+            "linking/find-best-target",
+            "linking/get-filter-from-target",
+            "linking/asahi-headphone-law-target" },
+  before = "linking/prepare-link",
+  interests = {
+    EventInterest {
+      Constraint { "event.type", "=", "select-target" },
+    },
+  },
+  execute = function (event)
+    local _, _, si, si_props, si_flags, target =
+        lutils:unwrap_select_target_event (event)
+    if not target or si_flags.has_defined_target or
+        si_props ["media.class"] ~= "Stream/Output/Audio" or
+        si_props ["node.link-group"] then
+      return
+    end
+    local tnode = target:get_associated_proxy ("node")
+    if not tnode or not builtinSpeakers (tnode.properties) or
+        not lawJackPlugged () then
+      return
+    end
+    log:info (si, "... " .. tostring (si_props ["node.name"]) ..
+        " not linked to " .. tostring (tnode.properties ["node.name"]) ..
+        ": headphones are plugged in and their filter is not ready")
+    event:set_data ("target", nil)
   end
 }:register ()
