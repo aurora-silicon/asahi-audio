@@ -1,6 +1,6 @@
 {
-    "node.description": "MacBook Air J415 Microphone",
-    "media.name": "MacBook Air J415 Microphone",
+    "node.description": "MacBook Air Microphone",
+    "media.name": "MacBook Air Microphone",
     "filter.graph": {
         "nodes": [
             {
@@ -55,7 +55,7 @@
                 "label": "mixer",
                 "name": "boostFinal",
                 "control": {
-                    "Gain 1": 7.25
+                    "Gain 1": 2.57
                 }
             },
             {

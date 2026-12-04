@@ -1,6 +1,6 @@
 {
-    "node.description": "MacBook Neo J700 Microphone",
-    "media.name": "MacBook Neo J700 Microphone",
+    "node.description": "MacBook Neo Microphone",
+    "media.name": "MacBook Neo Microphone",
     "filter.graph": {
         "nodes": [
             {

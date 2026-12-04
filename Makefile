@@ -58,7 +58,7 @@ core:
 	install -pm0644 conf/asahi-lock-volume.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-lock-volume.lua
 	install -pm0644 conf/asahi-unplugged-routes.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-unplugged-routes.lua
 	install -pm0644 conf/asahi-hide-devices.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-hide-devices.lua
-	install -pm0644 conf/asahi-keep-profile.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-keep-profile.lua
+	install -pm0644 conf/asahi-jack-switch.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-jack-switch.lua
 	install -pm0644 conf/asahi-restore-volume.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/node/asahi-restore-volume.lua
 	install -pm0644 conf/pipewire.conf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire.conf.d/99-asahi.conf
 	install -pm0644 conf/pipewire.conf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire-pulse.conf.d/99-asahi.conf
@@ -75,7 +75,7 @@ j%: core
 # (j316 for j416/j516/j616, j413 for j613); the microphone graphs stay.
 V2_SPEAKER_BOARDS = j316 j413 j616 j700
 
-install: aliases core j274 j293 j313 j314 j316 j413 j415 j375 j614 j616 j700 j714
+install: aliases core j274 j293 j313 j314 j316 j413 j415 j375 j604 j614 j616 j700 j704 j714
 	for b in $(V2_SPEAKER_BOARDS); do rm -f $(DESTDIR)/$(DATA_DIR)/asahi-audio/$$b/graph.json; done
 	rm -f $(DESTDIR)/$(DATA_DIR)/asahi-audio/j700/48.wav
 
