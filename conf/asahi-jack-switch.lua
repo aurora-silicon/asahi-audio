@@ -100,7 +100,12 @@ SimpleEventHook {
     },
   },
   execute = function (event)
-    plugged [event:get_subject ().properties ["node.name"]] = nil
+    -- The removed node's proxy has no properties any more; the event keeps
+    -- a copy of them.
+    local name = event:get_properties () ["node.name"]
+    if name then
+      plugged [name] = nil
+    end
   end
 }:register ()
 
