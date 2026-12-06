@@ -1,6 +1,6 @@
 {
-  "node.description": "MacBook Pro Headphones",
-  "media.name": "MacBook Pro Headphones",
+  "node.description": "External Headphones",
+  "media.name": "External Headphones",
   "filter.graph": {
     "nodes": [
       { "type": "builtin", "label": "linear", "name": "vinL",    "control": { "Mult": 1.0, "Add": 0.0 } },
@@ -43,6 +43,7 @@
   },
   "capture.props": {
     "node.name": "audio_effect.j714-headphones",
+    "node.nick": "External Headphones",
     "media.class": "Audio/Sink",
     "audio.channels": 2,
     "audio.position": [ "FL", "FR" ],

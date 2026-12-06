@@ -381,7 +381,9 @@ function builtinSpeakers (props)
   if name:find ("^alsa_output%.platform%-sound%.") then
     return icon == "audio-speakers" or name:find ("Speaker") ~= nil
   end
-  return props ["device.api"] == "dsp" and icon == "audio-speakers"
+  return icon == "audio-speakers" and
+      (name:match ("^audio_effect%.j%d+%-convolver$") ~= nil or
+       name == "audio_effect.mini-convolver" or name == "audio_effect.studio-convolver")
 end
 
 -- never offer a jack node that sits behind a volume-law filter as default,
@@ -402,6 +404,9 @@ SimpleEventHook {
     },
   },
   execute = function (event)
+    if event:get_properties () ["default-node.type"] ~= "audio.sink" then
+      return
+    end
     local available = event:get_data ("available-nodes")
     available = available and available:parse ()
     if not available then
@@ -460,8 +465,7 @@ SimpleEventHook {
     local _, _, si, si_props, si_flags, target =
         lutils:unwrap_select_target_event (event)
     if not target or si_flags.has_defined_target or
-        si_props ["media.class"] ~= "Stream/Output/Audio" or
-        si_props ["node.link-group"] then
+        si_props ["media.class"] ~= "Stream/Output/Audio" then
       return
     end
     local tnode = target:get_associated_proxy ("node")
