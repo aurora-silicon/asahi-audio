@@ -37,7 +37,7 @@ aliases-j413:
 	make -f $$PWD/Makefile -C firs/j413 graph-j613.json mic-j613.json graph-j713.json mic-j713.json
 
 aliases-j415:
-	make -f $$PWD/Makefile -C firs/j415 graph-j615.json mic-j615.json
+	make -f $$PWD/Makefile -C firs/j415 graph-j615.json mic-j615.json mic-j715.json
 
 graph-%.json: graph.json
 	sed -E "s/([^/][jJ])$$(basename "$$PWD" | tr -d j)/\1$(patsubst graph-j%.json,%,$@)/g" $< >$@
@@ -78,7 +78,7 @@ j%: core
 # (j316 for j416/j516/j616, j413 for j613); the microphone graphs stay.
 V2_SPEAKER_BOARDS = j316 j413 j616 j700
 
-install: aliases core j274 j293 j313 j314 j316 j413 j415 j375 j604 j614 j616 j700 j714
+install: aliases core j274 j293 j313 j314 j316 j413 j415 j375 j604 j614 j616 j700 j704 j714
 	for b in $(V2_SPEAKER_BOARDS); do rm -f $(DESTDIR)/$(DATA_DIR)/asahi-audio/$$b/graph.json; done
 	rm -f $(DESTDIR)/$(DATA_DIR)/asahi-audio/j700/48.wav
 
