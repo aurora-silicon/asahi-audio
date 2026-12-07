@@ -15,6 +15,12 @@ Json = {
   Object = function (props) return props end,
   Array = function (list) return wrap (list) end,
 }
+local smart_filters = { ['input:smart-loopback'] = true }
+package.loaded['filter-utils'] = {
+  is_filter_smart = function (direction, link_group)
+    return smart_filters[direction .. ':' .. link_group] == true
+  end,
+}
 dofile (arg[1] or 'conf/aurora-network-sinks.lua')
 local hook = hooks['default-nodes/aurora-network-sinks']
 
@@ -22,6 +28,8 @@ local SPEAKERS = { ['node.name'] = 'sgv2.voicing.j316', ['media.class'] = 'Audio
 local HEADPHONES = { ['node.name'] = 'alsa_output.jack', ['media.class'] = 'Audio/Sink' }
 local AIRPLAY = { ['node.name'] = 'raop_sink.living-room.local.192.0.2.10.7000',
                   ['media.class'] = 'Audio/Sink', ['node.network'] = 'true' }
+local SMART_FILTER = { ['node.name'] = 'smart_filter_sink', ['media.class'] = 'Audio/Sink',
+                       ['node.link-group'] = 'smart-loopback' }
 
 -- The select-default-node event for the sinks present, with `configured`
 -- as the chosen sink. Returns the names the later hooks get to choose from.
@@ -76,3 +84,9 @@ expect (select (HEADPHONES['node.name'], AIRPLAY), AIRPLAY['node.name'],
         'a network sink stays when it is the only sink')
 expect (select (nil, HEADPHONES, SPEAKERS), HEADPHONES['node.name'] .. ' ' .. SPEAKERS['node.name'],
         'other sinks are untouched')
+expect (select (nil, AIRPLAY, SMART_FILTER),
+        AIRPLAY['node.name'] .. ' ' .. SMART_FILTER['node.name'],
+        'a network sink stays when only smart filters remain')
+expect (select (nil, AIRPLAY, SMART_FILTER, SPEAKERS),
+        SMART_FILTER['node.name'] .. ' ' .. SPEAKERS['node.name'],
+        'a network sink is left out when a real sink remains beside a smart filter')

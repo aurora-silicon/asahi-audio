@@ -19,6 +19,18 @@
 
 log = Log.open_topic ("s-default-nodes")
 
+local futils = require ("filter-utils")
+
+local function is_smart_filter (props)
+  local link_group = props ["node.link-group"]
+  if link_group == nil then
+    return false
+  end
+  local media_class = props ["media.class"] or ""
+  local direction = media_class:find ("Source", 1, true) and "output" or "input"
+  return futils.is_filter_smart (direction, link_group)
+end
+
 local function chosen (source)
   local om = source:call ("get-object-manager", "metadata")
   local metadata = om:lookup { Constraint { "metadata.name", "=", "default" } }
@@ -47,14 +59,18 @@ SimpleEventHook {
 
     local name = chosen (event:get_source ())
     local kept, left_out = {}, {}
+    local selectable_kept = 0
     for _, props in ipairs (available) do
       if props ["node.network"] == "true" and props ["node.name"] ~= name then
         table.insert (left_out, tostring (props ["node.name"]))
       else
+        if not is_smart_filter (props) then
+          selectable_kept = selectable_kept + 1
+        end
         table.insert (kept, Json.Object (props))
       end
     end
-    if #left_out == 0 or #kept == 0 then
+    if #left_out == 0 or selectable_kept == 0 then
       return
     end
 
