@@ -1,9 +1,10 @@
 ## Linux userspace audio configuration for Apple Silicon Macs.
 
-This repo contains DSP configuration files for Apple Silicon Macs supported by the
-Asahi Linux project. Our goal is to make the Asahi Linux audio experience better than macOS,
-and in doing so demonstrate that desktop Linux audio can be made fit for purpose with
-a little bit of effort.
+This repo contains DSP configuration files for Apple Silicon Macs supported by
+Aurora Silicon (originally derived from the Asahi Linux audio project). Our goal
+is to make the Aurora Linux audio experience better than macOS, and in doing so
+demonstrate that desktop Linux audio can be made fit for purpose with a little
+bit of effort.
 
 ### Currently Supported Devices (speakers)
 * MacBook Air (13-inch, M1-M3)
@@ -24,8 +25,8 @@ a little bit of effort.
 * MacBook Pro (16-inch, M1-M3 Pro/Max)
 
 ### Dependencies
-* speakersafetyd
-* linux-asahi 6.12.12-1 or above (7.1.6-1 for M3)
+* speakerguardd v2
+* Aurora kernel (`kernel-aurora` / `linux-aurora`)
 * PipeWire 1.0 or above
 * WirePlumber 0.5.2 or above
 * Bankstown 1.1.0 or above
