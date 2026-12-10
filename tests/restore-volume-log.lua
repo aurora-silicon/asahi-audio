@@ -2,6 +2,16 @@
 -- Exercise the real parameter-change hook with deterministic event ordering.
 -- Run: lua tests/restore-volume-log.lua conf/asahi-restore-volume.lua
 local hooks, lines = {}, {}
+-- the script requires asahi-headphone-utils, which lives next to it in
+-- conf/: look there (next to the script given, and in conf/ of this
+-- repository) before the usual places
+do
+  local script = arg[1] or 'conf/asahi-restore-volume.lua'
+  local script_dir = script:match ('^(.*)/[^/]*$') or '.'
+  local test_dir = (arg[0] or ''):match ('^(.*)/[^/]*$') or '.'
+  package.path = script_dir .. '/?.lua;' .. test_dir .. '/../conf/?.lua;' ..
+      package.path
+end
 package.preload['common-utils'] = function ()
   return { parseParam = function (p) return p end }
 end

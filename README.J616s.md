@@ -57,7 +57,7 @@ Speaker playback uses MCA group 0 / `ms00`, ADMAC TX0 and mapper stream 8.
 Feedback is described as twelve 16-bit slots on RX1, but its native
 sample-width field is zero. Signedness, packing, I/V channel mapping,
 scales and feedback frame integrity have not been qualified. Slot width
-alone does not establish an ALSA sample format or a speakersafetyd model.
+alone does not establish an ALSA sample format or a speakerguardd model.
 
 The separate first-woofer pulses passed their bounded transfer and cleanup.
 The paired five-second test completed its matching DMA report with zero

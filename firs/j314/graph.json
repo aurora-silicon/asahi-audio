@@ -1,6 +1,6 @@
 {
-    "node.description": "MacBook Pro J314 Speakers",
-    "media.name": "MacBook Pro J314 Speakers",
+    "node.description": "MacBook Pro Speakers",
+    "media.name": "MacBook Pro Speakers",
     "filter.graph": {
         "nodes": [
             {
@@ -249,8 +249,8 @@
     },
     "playback.props": {
         "node.name": "effect_output.j314-convolver",
-        "node.description": "MacBook Pro J314 Speakers DSP Out",
-        "media.name": "MacBook Pro J314 Speakers DSP Out",
+        "node.description": "MacBook Pro Speakers DSP Out",
+        "media.name": "MacBook Pro Speakers DSP Out",
         "target.object": "alsa_output.platform-sound.RawSpeakers",
         "node.dont-fallback": "true",
         "node.passive": "true",

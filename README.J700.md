@@ -7,10 +7,10 @@ The J700 is set up like the other Asahi laptops. Users see these devices:
 
 | Device | Node | Available |
 |---|---|---|
-| "MacBook Neo J700 Speakers" | `audio_effect.j700-convolver` (DSP sink) | always |
-| "Built-in Audio Headphones" | UCM `Headphones` on `hw:AppleJ700,0` | while headphones are plugged in |
-| "MacBook Neo J700 Microphone" | `effect_output.j700-mic` (DSP source) | always; the default microphone |
-| "Built-in Audio Headset Microphone" | UCM `Headset` on `hw:AppleJ700,0` | while a headset is plugged in |
+| "MacBook Neo Speakers" | `audio_effect.j700-convolver` (DSP sink) | always |
+| "External Headphones" | UCM `Headphones` on `hw:AppleJ700,0` | while headphones are plugged in |
+| "MacBook Neo Microphone" | `effect_output.j700-mic` (DSP source) | always; the default microphone |
+| "External Microphone" | UCM `Headset` on `hw:AppleJ700,0` | while a headset is plugged in |
 
 The raw speaker and microphone-array nodes are hidden behind their DSP
 filters, the same way as on the other machines. The J700 rules are part of

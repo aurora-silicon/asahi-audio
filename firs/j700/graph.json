@@ -1,6 +1,6 @@
 {
-    "node.description": "MacBook Neo J700 Speakers",
-    "media.name": "MacBook Neo J700 Speakers",
+    "node.description": "MacBook Neo Speakers",
+    "media.name": "MacBook Neo Speakers",
     "filter.graph": {
         "nodes": [
             {
@@ -168,8 +168,8 @@
     },
     "playback.props": {
         "node.name": "effect_output.j700-convolver",
-        "node.description": "MacBook Neo J700 Speakers DSP Out",
-        "media.name": "MacBook Neo J700 Speakers DSP Out",
+        "node.description": "MacBook Neo Speakers DSP Out",
+        "media.name": "MacBook Neo Speakers DSP Out",
         "target.object": "alsa_output.platform-sound.RawSpeakers",
         "node.dont-fallback": "true",
         "node.passive": "true",
