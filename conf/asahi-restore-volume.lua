@@ -25,6 +25,7 @@
 -- both origins; only unchanged bursts entirely due to restore are silent.
 
 cutils = require ("common-utils")
+hutils = require ("asahi-headphone-utils")
 log = Log.open_topic ("s-node")
 
 ENABLE_PROP = "asahi.restore-props"
@@ -67,6 +68,36 @@ end
 function getStored (key)
   return key and parseRecord (state_table [key])
 end
+
+-- store a record and write the state file now (asahi-headphone-law.lua
+-- has it written before it counts a moved volume as done); a save that
+-- waits for its timeout gets the same table, so it cannot write an older
+-- one after this
+function persistRecord (key, vols, mute)
+  if not key or not restoreEnabled () or type (vols) ~= "table" or #vols == 0 then
+    return false
+  end
+  local value = { channelVolumes = Json.Array (vols) }
+  if type (mute) == "boolean" then
+    value.mute = mute
+  end
+  state_table [key] = Json.Object (value):to_string ()
+  state:save_after_timeout (state_table)
+  local ok, err = state:save (state_table)
+  if not ok then
+    log:warning (string.format ("%s: cannot save the volume: %s", key,
+        tostring (err)))
+  end
+  return ok == true
+end
+
+-- asahi-headphone-law.lua reads what this script restored, and the record
+-- it holds in memory (the state file is written some time later)
+hutils.set_restore_provider (getStored, restoreEnabled, persistRecord)
+
+-- node local object id -> node.name, for the removal (the removed proxy may
+-- have no properties any more)
+node_keys = {}
 
 -- The record WirePlumber's stream state stored for the node before this
 -- script took it over (same key as node/state-stream.lua).
@@ -265,15 +296,19 @@ SimpleEventHook {
 
     local record = nil
     local source = "default (nothing stored)"
+    local origin = "default"
     if restoreEnabled () then
       record = getStored (key)
       source = "stored"
+      origin = "stored"
       if record == nil then
         record = getWirePlumberStored (node)
         source = "adopted from WirePlumber's stream state"
+        origin = "adopted"
       end
       if record == nil then
         source = "default (nothing stored)"
+        origin = "default"
       end
     end
 
@@ -281,10 +316,18 @@ SimpleEventHook {
     local vols = validVolumes (record, n)
     if vols == nil then
       if record ~= nil then
-        log:notice (node, string.format (
-            "%s: ignoring unusable stored volume %s", tostring (key),
-            valuesText (record.channelVolumes)))
-        source = "default (stored volume unusable)"
+        if record.channelVolumes ~= nil then
+          log:notice (node, string.format (
+              "%s: ignoring unusable stored volume %s", tostring (key),
+              valuesText (record.channelVolumes)))
+        end
+        if type (record.mute) == "boolean" then
+          -- a stored mute is a stored record: it stays the node's own
+          source = source .. ", mute only; default volume"
+        else
+          source = "default (stored volume unusable)"
+          origin = "default"
+        end
       end
       vols = {}
       for i = 1, n do
@@ -299,7 +342,13 @@ SimpleEventHook {
     local mute = record and record.mute
     if type (mute) == "boolean" then
       props.mute = mute
+    else
+      mute = nil
     end
+    node_keys [node.id] = key
+    hutils.note_restored (node.id, {
+      key = key, source = origin, vols = { table.unpack (vols) }, mute = mute,
+    })
 
     log:info (node, string.format ("restoring %s: volume %s, mute %s (%s)",
         tostring (key), volumeText (vols), tostring (mute), source))
@@ -385,13 +434,17 @@ SimpleEventHook {
     },
   },
   execute = function (event)
-    local node = event:get_subject ()
-    local b = bursts [node.id]
+    -- the proxy may be gone (no properties, no bound id): by the local id
+    local id = event:get_subject ().id
+    local key = node_keys [id] or event:get_properties () ["node.name"]
+    local b = bursts [id]
     if b then
       b.source:destroy ()
-      flushBurst (node.id, nodeKey (node))
+      flushBurst (id, key)
     end
-    last_seen [node.id] = nil
-    restoring [node.id] = nil
+    last_seen [id] = nil
+    restoring [id] = nil
+    node_keys [id] = nil
+    hutils.forget_restored (id)
   end
 }:register ()

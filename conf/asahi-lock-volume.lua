@@ -1,5 +1,11 @@
 local config = ... or {}
 
+-- Hold the speaker route of a macaudio card at unity and unmuted: the
+-- speaker graph (or speakerguardd v2) applies the volume. The headphone
+-- route of a jack behind a volume-law filter is held by
+-- asahi-headphone-law.lua, which also mutes it while the filter is not
+-- ready.
+
 seen_devices = {}
 
 function parseParam(param, id)
@@ -23,16 +29,32 @@ function handleDevice(device)
 
   for p in device:iterate_params("Route") do
     local route = parseParam(p, "Route")
-    if not route or (route.description ~= "Speakers" and route.description ~= "Speaker") then
+    if not route or route.direction ~= "Output" or not route.props or
+        (route.description ~= "Speakers" and route.description ~= "Speaker") then
       goto skip_route
     end
 
+    -- every channel at unity, unmuted; write as many channels as the route
+    -- has (at least two), so that no channel keeps an old attenuation
     local pr = route.props.properties
-    if pr.channelVolumes[1] ~= 1.0 or pr.mute == true then
+    local vols = type(pr.channelVolumes) == "table" and pr.channelVolumes or {}
+    local locked = #vols > 0 and pr.mute ~= true
+    for _, v in ipairs(vols) do
+      -- only a finite value at unity counts (NaN fails every comparison)
+      local unity = type(v) == "number" and v == v and math.abs(v - 1.0) < 1e-4
+      if not unity then
+        locked = false
+      end
+    end
+    if not locked then
+      local unity = { "Spa:Float" }
+      for _ = 1, math.max(#vols, 2) do
+        table.insert(unity, 1.0)
+      end
       local props = {
         "Spa:Pod:Object:Param:Props", "Route",
         mute = false,
-        channelVolumes = Pod.Array({ "Spa:Float", 1.0 })
+        channelVolumes = Pod.Array(unity)
       }
       local param = Pod.Object {
         "Spa:Pod:Object:Param:Route", "Route",

@@ -27,7 +27,13 @@
 
 cutils = require ("common-utils")
 devinfo = require ("device-info-cache")
+hutils = require ("asahi-headphone-utils")
 log = Log.open_topic ("s-device")
+
+-- WirePlumber writes a state file one second after the last change
+-- (WpState's save_after_timeout); the time of this script's last change
+SAVE_TIMEOUT_US = 1000000
+last_change = nil
 
 SimpleEventHook {
   name = "device/asahi-select-unplugged-routes",
@@ -143,6 +149,7 @@ store_hook = SimpleEventHook {
     end
 
     if changed then
+      last_change = GLib.get_monotonic_time ()
       state:save_after_timeout (state_table)
     end
   end
@@ -225,3 +232,13 @@ Settings.subscribe ("device.restore-routes", function ()
   toggleState (Settings.get_boolean ("device.restore-routes"))
 end)
 toggleState (Settings.get_boolean ("device.restore-routes"))
+
+-- asahi-headphone-law.lua reads the props stored here from memory: the
+-- state file is written up to a second after a change
+hutils.set_unplugged_provider (
+  function (key) return state_table and state_table [key] or nil end,
+  function () return state ~= nil end,
+  function ()
+    return last_change ~= nil and
+        GLib.get_monotonic_time () - last_change < SAVE_TIMEOUT_US
+  end)
