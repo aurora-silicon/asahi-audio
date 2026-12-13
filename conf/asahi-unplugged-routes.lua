@@ -166,16 +166,37 @@ function unmutePluggedHeadphones (device, dev_name, route_info, props)
   if device.properties ["asahi.headphones.route"] ~= nil then
     return false
   end
-  if props and props.mute == true and route_info.direction == "Output" and
-      route_info.available == "yes" and
-      route_info.name:lower ():find ("headphone", 1, true) then
+  if not props or route_info.direction ~= "Output" or
+      route_info.available ~= "yes" or
+      not route_info.name:lower ():find ("headphone", 1, true) then
+    return false
+  end
+  local changed = false
+  if props.mute == true then
     log:info (device, string.format (
         "not applying the stored mute of plugged-in route %s of device(%s)",
         route_info.name, dev_name))
     props.mute = false
-    return true
+    changed = true
   end
-  return false
+  -- a stored volume of zero on every channel is a mute too: start at the
+  -- device's default instead
+  local vols = props.channelVolumes
+  if type (vols) == "table" and #vols > 0 then
+    local silent = true
+    for _, v in ipairs (vols) do
+      if tonumber (v) and tonumber (v) > 0 then silent = false end
+    end
+    if silent then
+      local def = tonumber (device.properties ["device.routes.default-sink-volume"]) or 0.125
+      log:info (device, string.format (
+          "plugged-in route %s of device(%s) was stored at zero volume: using %s",
+          route_info.name, dev_name, tostring (def)))
+      for i = 1, #vols do vols [i] = def end
+      changed = true
+    end
+  end
+  return changed
 end
 
 function jsonProps (props)

@@ -81,5 +81,18 @@ check ('speaker route untouched', p.mute, true)
 -- 6: plugged, unmuted -> unchanged
 p = run (plain, HP, { mute = false })
 check ('plugged, not muted', p.mute, false)
+-- 7: plugged, stored at zero volume -> the device default (0.125 when unset)
+p = run (plain, HP, { mute = false, channelVolumes = { 0.0, 0.0 } })
+check ('plugged, zero volume raised (mute)', p.mute, false)
+assert (p.channelVolumes[1] == 0.125 and p.channelVolumes[2] == 0.125, 'zero volume not raised: ' .. tostring (p.channelVolumes[1]))
+print ('PASS plugged, zero volume -> 0.125')
+-- 8: zero volume uses the device's own default (J700-style 0.001)
+p = run ({ ['device.routes.default-sink-volume'] = '0.001' }, HP, { mute = false, channelVolumes = { 0.0, 0.0 } })
+assert (p.channelVolumes[1] == 0.001, 'device default not used')
+print ('PASS plugged, zero volume -> device default 0.001')
+-- 9: unplugged zero volume kept
+p = run (plain, HPU, { mute = false }, { mute = false, channelVolumes = { 0.0, 0.0 } })
+assert (p.channelVolumes[1] == 0.0, 'unplugged zero volume changed')
+print ('PASS unplugged, zero volume kept')
 if fails > 0 then os.exit (1) end
 print ('all passed')
