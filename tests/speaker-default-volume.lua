@@ -152,16 +152,24 @@ n, got = make_node (J473_PROPS)
 fire_add (n)
 check_vols (got (), 1, 0.125, 'stored 0.00 mono J473 -> 0.125 x1 unmuted')
 
--- 4: stored mute=true with positive volume -> unmuted, stored volume preserved
+-- 4: stored mute=true with positive volume (incl. 100 %) -> preserved muted
 clear_state ()
 state_tbl['Audio/Sink:media.name:MacBook Air Speakers'] = {
-  mute = true, volume = 1.0, channelVolumes = { 0.216, 0.216 },
+  mute = true, volume = 1.0, channelVolumes = { 1.0, 1.0 },
 }
 n, got = make_node (J713_PROPS)
 fire_add (n)
-assert (got () ~= nil and got ().mute == false, 'stored mute not cleared')
-assert (got ().channelVolumes == nil, 'positive stored volume should not be overwritten')
-print ('PASS stored mute with positive volume -> unmuted, volume kept')
+assert (got () == nil, 'deliberate mute at positive volume must stay muted')
+print ('PASS stored mute at 100 % preserved muted')
+
+-- 4b: stored mute=true with missing channelVolumes -> default 0.125 unmuted
+clear_state ()
+state_tbl['Audio/Sink:media.name:MacBook Air Speakers'] = {
+  mute = true, volume = 1.0,
+}
+n, got = make_node (J713_PROPS)
+fire_add (n)
+check_vols (got (), 12, 0.125, 'stored mute with missing channelVolumes -> 0.125 x12 unmuted')
 
 -- 5: stored valid positive unmuted volume -> untouched
 clear_state ()

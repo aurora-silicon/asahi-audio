@@ -19,11 +19,13 @@
 --    headphone jack default) is audible and comfortable.
 --
 -- On node-added, right after node/restore-stream, ensure a built-in speaker
--- Audio/Sink starts unmuted with an audible volume:
--- - missing, unusable or all-zero stored channel volumes -> default volume,
---   unmuted (keeping a higher state.default-volume on legacy speaker graphs);
--- - stored mute with positive channel volumes -> unmuted, keeping the stored
---   volume;
+-- Audio/Sink without a usable saved volume starts unmuted at a sane default:
+-- - missing, unusable or all-zero stored channel volumes (including 0.00
+--   muted) -> default volume, unmuted (keeping a higher state.default-volume
+--   on legacy speaker graphs);
+-- - stored mute with positive channel volumes -> preserved, so a user who
+--   deliberately muted at a high volume (e.g. 100 %) never restarts unmuted
+--   at that volume;
 -- - stored scalar volume <= 0 or unusable -> reset to 1.0;
 -- - positive, unmuted stored volume -> left untouched.
 --
@@ -231,11 +233,10 @@ SimpleEventHook {
     end
 
     local need_volume = not (stored and usableAudibleVolumes (stored.channelVolumes))
-    local need_unmute = stored ~= nil and stored.mute == true
     local need_master = stored ~= nil and stored.volume ~= nil and
         not isPositiveVolume (stored.volume)
 
-    if not need_volume and not need_unmute and not need_master then
+    if not need_volume and not need_master then
       return
     end
 
@@ -243,6 +244,7 @@ SimpleEventHook {
       "Spa:Pod:Object:Param:Props", "Props",
     }
     local new_vols = stored and stored.channelVolumes or nil
+    local new_mute = stored and stored.mute or false
     if need_volume then
       local def = defaultVolume (node)
       local n = channelCount (node, stored)
@@ -252,8 +254,7 @@ SimpleEventHook {
       end
       props.channelVolumes = Pod.Array ({ "Spa:Float", table.unpack (new_vols) })
       props.mute = false
-    elseif need_unmute then
-      props.mute = false
+      new_mute = false
     end
     if need_master then
       props.volume = 1.0
@@ -264,9 +265,6 @@ SimpleEventHook {
       log:info (node, string.format (
           "%s: starting audible at default volume %s (key %s)",
           name, tostring (new_vols [1]), key))
-    elseif need_unmute then
-      log:info (node, string.format (
-          "%s: not applying stored mute at startup (key %s)", name, key))
     elseif need_master then
       log:info (node, string.format (
           "%s: resetting unusable stored master volume to 1.0 (key %s)",
@@ -275,7 +273,7 @@ SimpleEventHook {
 
     last_known [key] = {
       channelVolumes = new_vols,
-      mute = false,
+      mute = new_mute,
       volume = need_master and 1.0 or (stored and stored.volume),
     }
     node:set_param ("Props", Pod.Object (props))
