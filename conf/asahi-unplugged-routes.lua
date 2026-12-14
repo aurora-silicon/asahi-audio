@@ -155,6 +155,63 @@ store_hook = SimpleEventHook {
   end
 }
 
+-- Plugging headphones into the built-in jack always gives sound: a mute
+-- stored for its headphone route (set while nothing was plugged in, for
+-- example by a "mute every sink" action, or left from an earlier session)
+-- is not applied when the route is selected while something is plugged
+-- in. The stored volume is kept, and the user can still mute afterwards.
+-- A jack whose headphone route asahi-headphone-law.lua manages (it is muted
+-- until the law's filter is ready) is left to that script.
+function unmutePluggedHeadphones (device, dev_name, route_info, props)
+  if device.properties ["asahi.headphones.route"] ~= nil then
+    return false
+  end
+  if not props or route_info.direction ~= "Output" or
+      route_info.available ~= "yes" or
+      not route_info.name:lower ():find ("headphone", 1, true) then
+    return false
+  end
+  local changed = false
+  if props.mute == true then
+    log:info (device, string.format (
+        "not applying the stored mute of plugged-in route %s of device(%s)",
+        route_info.name, dev_name))
+    props.mute = false
+    changed = true
+  end
+  -- a stored volume of zero on every channel is a mute too: start at the
+  -- device's default instead
+  local vols = props.channelVolumes
+  if type (vols) == "table" and #vols > 0 then
+    local silent = true
+    for _, v in ipairs (vols) do
+      if tonumber (v) and tonumber (v) > 0 then silent = false end
+    end
+    if silent then
+      local def = tonumber (device.properties ["device.routes.default-sink-volume"]) or 0.125
+      log:info (device, string.format (
+          "plugged-in route %s of device(%s) was stored at zero volume: using %s",
+          route_info.name, dev_name, tostring (def)))
+      for i = 1, #vols do vols [i] = def end
+      changed = true
+    end
+  end
+  return changed
+end
+
+function jsonProps (props)
+  if props.channelVolumes then
+    props.channelVolumes = Json.Array (props.channelVolumes)
+  end
+  if props.channelMap then
+    props.channelMap = Json.Array (props.channelMap)
+  end
+  if props.iec958Codecs then
+    props.iec958Codecs = Json.Array (props.iec958Codecs)
+  end
+  return Json.Object (props)
+end
+
 apply_hook = SimpleEventHook {
   name = "device/asahi-apply-unplugged-route-props",
   after = "device/apply-route-props",
@@ -179,6 +236,14 @@ apply_hook = SimpleEventHook {
 
       local selected = Json.Raw (route):parse ()
       local route_info = devinfo.find_route_info (dev_info, selected, false)
+      -- props WirePlumber applies from its own default-routes state
+      if route_info and
+          unmutePluggedHeadphones (device, dev_info.name, route_info, selected.props) then
+        new_selected_routes [device_id] = Json.Object {
+          index = selected.index,
+          props = jsonProps (selected.props),
+        }:to_string ()
+      end
       local value = route_info and state_table [routeKey (dev_info.name, route_info)]
       local json = value and Json.Raw (value)
       if not json or not json:is_object () then
@@ -187,22 +252,14 @@ apply_hook = SimpleEventHook {
 
       do
         local props = json:parse ()
-        if props.channelVolumes then
-          props.channelVolumes = Json.Array (props.channelVolumes)
-        end
-        if props.channelMap then
-          props.channelMap = Json.Array (props.channelMap)
-        end
-        if props.iec958Codecs then
-          props.iec958Codecs = Json.Array (props.iec958Codecs)
-        end
+        unmutePluggedHeadphones (device, dev_info.name, route_info, props)
 
         log:info (device, string.format (
             "applying the props stored for unplugged route %s of device(%s)",
             route_info.name, dev_info.name))
         new_selected_routes [device_id] = Json.Object {
           index = route_info.index,
-          props = Json.Object (props),
+          props = jsonProps (props),
         }:to_string ()
       end
 
