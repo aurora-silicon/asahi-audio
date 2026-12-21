@@ -68,12 +68,34 @@ nodes_om = ObjectManager {
 }
 nodes_om:activate ()
 
-function deviceOf (node)
+function objectManager (kind, source)
+  source = source or Plugin.find ("standard-event-source")
+  if not source then
+    return nil
+  end
+  return source:call ("get-object-manager", kind)
+end
+
+function defaultMetadata (source)
+  local om = objectManager ("metadata", source)
+  if not om then
+    return nil
+  end
+  return om:lookup {
+    Constraint { "metadata.name", "=", "default" },
+  }
+end
+
+function deviceOf (node, source)
   local device_id = node.properties ["device.id"]
   if not device_id then
     return nil
   end
-  return cutils.get_object_manager ("device"):lookup {
+  local om = objectManager ("device", source)
+  if not om then
+    return nil
+  end
+  return om:lookup {
     Constraint { "bound-id", "=", device_id, type = "gobject" },
   }
 end
@@ -119,8 +141,11 @@ end
 
 -- the target exists and can take the sound: a volume-law filter sink only
 -- in its current, ready generation
-function targetHealthy (p)
-  local nodes = cutils.get_object_manager ("node")
+function targetHealthy (p, source)
+  local nodes = objectManager ("node", source)
+  if not nodes then
+    return false
+  end
   if not p.law then
     return nodes:lookup { Constraint { "node.name", "=", p.target } } ~= nil
   end
@@ -137,9 +162,9 @@ end
 
 -- true once the selection is made, or given up because the user chose a
 -- default by hand after the plug; false while it has to wait
-function trySelect (jack_name)
+function trySelect (jack_name, source)
   local p = pending [jack_name]
-  local metadata = cutils.get_default_metadata_object ()
+  local metadata = defaultMetadata (source)
   if not p or not metadata then
     return false
   end
@@ -147,7 +172,7 @@ function trySelect (jack_name)
     -- the metadata did not exist at the plug: take the current value
     p.configured = configuredName (metadata, p.key) or ""
   end
-  if not targetHealthy (p) then
+  if not targetHealthy (p, source) then
     return false
   end
   local now = configuredName (metadata, p.key) or ""
@@ -162,28 +187,39 @@ function trySelect (jack_name)
   return true
 end
 
-function settle (jack_name)
+function settle (jack_name, source)
   local p = pending [jack_name]
   if not p then
     return
   end
   -- the plug as it is now, not as it was when the selection started
   local node = jackNode (jack_name)
-  local device = node and deviceOf (node)
-  if not node or not device or not jackPlugged (device, node) then
-    if node and device then
+  if not node then
+    pending [jack_name] = nil
+    return
+  end
+  local devices = objectManager ("device", source)
+  if not devices then
+    return
+  end
+  local device_id = node.properties ["device.id"]
+  local device = device_id and devices:lookup {
+    Constraint { "bound-id", "=", device_id, type = "gobject" },
+  } or nil
+  if not device or not jackPlugged (device, node) then
+    if device then
       plugged [jack_name] = nil
     end
     pending [jack_name] = nil
     return
   end
-  if trySelect (jack_name) then
+  if trySelect (jack_name, source) then
     pending [jack_name] = nil
     plugged [jack_name] = true
   end
 end
 
-function update (device, node, may_switch)
+function update (device, node, may_switch, source)
   local name = node.properties ["node.name"]
   if not name then
     return
@@ -204,7 +240,7 @@ function update (device, node, may_switch)
   end
   if not pending [name] then
     local key = defaultKey (node)
-    local metadata = cutils.get_default_metadata_object ()
+    local metadata = defaultMetadata (source)
     local target = node.properties ["asahi.jack.default-node"]
     pending [name] = {
       target = target or name,
@@ -213,14 +249,14 @@ function update (device, node, may_switch)
       law = target ~= nil and node.properties [LAW_PROP] ~= nil,
     }
   end
-  settle (name)
+  settle (name, source)
 end
 
-function updateDevice (device)
+function updateDevice (device, source)
   local id = device ["bound-id"]
   for node in nodes_om:iterate () do
     if tonumber (node.properties ["device.id"]) == id then
-      update (device, node, true)
+      update (device, node, true, source)
     end
   end
 end
@@ -228,12 +264,12 @@ end
 -- a filter's readiness changed: settle a selection that waits for it, and
 -- let WirePlumber choose the defaults again (the candidates changed)
 hutils.subscribe (function (name, status)
+  local source = Plugin.find ("standard-event-source")
   for jack_name, p in pairs (pending) do
     if p.target == name then
-      settle (jack_name)
+      settle (jack_name, source)
     end
   end
-  local source = Plugin.find ("standard-event-source")
   if source then
     source:call ("schedule-rescan", "default-nodes")
   end
@@ -249,10 +285,11 @@ SimpleEventHook {
   },
   execute = function (event)
     local node = event:get_subject ()
+    local source = event:get_source ()
     node_names [node.id] = node.properties ["node.name"]
-    local device = deviceOf (node)
+    local device = deviceOf (node, source)
     if device then
-      update (device, node, true)
+      update (device, node, true, source)
     end
   end
 }:register ()
@@ -288,7 +325,7 @@ SimpleEventHook {
     },
   },
   execute = function (event)
-    updateDevice (event:get_subject ())
+    updateDevice (event:get_subject (), event:get_source ())
   end
 }:register ()
 
@@ -301,7 +338,7 @@ SimpleEventHook {
     },
   },
   execute = function (event)
-    updateDevice (event:get_subject ())
+    updateDevice (event:get_subject (), event:get_source ())
   end
 }:register ()
 
@@ -317,7 +354,8 @@ SimpleEventHook {
     },
   },
   execute = function (event)
-    local metadata = cutils.get_default_metadata_object ()
+    local source = event:get_source ()
+    local metadata = event:get_subject () or defaultMetadata (source)
     if not metadata then
       return
     end
@@ -326,9 +364,9 @@ SimpleEventHook {
     end
     -- plugs not seen yet, then the waiting selections
     for node in nodes_om:iterate () do
-      local device = deviceOf (node)
+      local device = deviceOf (node, source)
       if device then
-        update (device, node, true)
+        update (device, node, true, source)
       end
     end
   end
@@ -345,19 +383,20 @@ SimpleEventHook {
   },
   execute = function (event)
     local name = event:get_subject ().properties ["node.name"]
+    local source = event:get_source ()
     for jack_name, p in pairs (pending) do
       if p.target == name then
-        settle (jack_name)
+        settle (jack_name, source)
       end
     end
   end
 }:register ()
 
 -- a jack behind a volume-law filter has something plugged into it
-function lawJackPlugged ()
+function lawJackPlugged (source)
   for node in nodes_om:iterate () do
     if node.properties [LAW_PROP] and node.properties ["media.class"] == "Audio/Sink" then
-      local device = deviceOf (node)
+      local device = deviceOf (node, source)
       if device and jackPlugged (device, node) then
         return true
       end
@@ -414,7 +453,7 @@ SimpleEventHook {
     end
     local kept = {}
     local skipped = false
-    local plugged_law = lawJackPlugged ()
+    local plugged_law = lawJackPlugged (event:get_source ())
     for _, props in ipairs (available) do
       local name = props ["node.name"]
       if plugged_law and builtinSpeakers (props) then
@@ -470,7 +509,7 @@ SimpleEventHook {
     end
     local tnode = target:get_associated_proxy ("node")
     if not tnode or not builtinSpeakers (tnode.properties) or
-        not lawJackPlugged () then
+        not lawJackPlugged (event:get_source ()) then
       return
     end
     log:info (si, "... " .. tostring (si_props ["node.name"]) ..
