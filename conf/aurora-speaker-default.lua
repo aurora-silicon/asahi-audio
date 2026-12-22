@@ -8,31 +8,24 @@
 -- WirePlumber restores their volume and mute through node/restore-stream
 -- (stream-properties) rather than device/apply-routes.
 --
--- Two failure modes leave speakers silent or too quiet at session start:
+-- With nothing stored (a fresh install, a new user, or the login screen),
+-- sgv2.voicing.* starts at its state.default-volume of 0.064 (40 % cubic),
+-- which is too quiet; 50 % cubic (0.125 linear, matching the built-in
+-- headphone jack default) is audible and comfortable.
 --
--- 1. A stored mute or all-zero channel volume in stream-properties (from a
---    "mute every sink" action, a script, or stale state) is restored silently
---    when the speaker sink comes up.
--- 2. With nothing stored (a fresh install, a new user, or the login screen),
---    sgv2.voicing.* starts at its state.default-volume of 0.064 (40 % cubic),
---    which is too quiet; 50 % cubic (0.125 linear, matching the built-in
---    headphone jack default) is audible and comfortable.
+-- On node-added, right after node/restore-stream:
+-- - nothing stored -> default volume, unmuted (keeping a higher
+--   state.default-volume on legacy speaker graphs);
+-- - stored channel volumes, zero included -> left untouched: a user who
+--   turned the sound off does not get it back from an audio restart;
+-- - stored entry without usable channel volumes -> default volume;
+-- - stored mute -> always preserved;
+-- - stored scalar volume of 0 -> 1.0 and muted, as volume sliders change only
+--   the channel volumes and could not raise it; an unusable one -> 1.0.
 --
--- On node-added, right after node/restore-stream, ensure a built-in speaker
--- Audio/Sink without a usable saved volume starts unmuted at a sane default:
--- - missing, unusable or all-zero stored channel volumes (including 0.00
---   muted) -> default volume, unmuted (keeping a higher state.default-volume
---   on legacy speaker graphs);
--- - stored mute with positive channel volumes -> preserved, so a user who
---   deliberately muted at a high volume (e.g. 100 %) never restarts unmuted
---   at that volume;
--- - stored scalar volume <= 0 or unusable -> reset to 1.0;
--- - positive, unmuted stored volume -> left untouched.
---
--- Muting or lowering the volume to zero during a running session is never
--- overridden. Internal protection/voicing streams (Audio/Sink/Internal and
--- Stream/Output/Audio) and nodes managed by asahi-restore-volume.lua are not
--- matched.
+-- Changes during a running session are never overridden. Internal
+-- protection/voicing streams (Audio/Sink/Internal and Stream/Output/Audio)
+-- and nodes managed by asahi-restore-volume.lua are not matched.
 
 cutils = require ("common-utils")
 log = Log.open_topic ("s-node")
@@ -54,20 +47,16 @@ local function isPositiveVolume (v)
   return isVolume (v) and v > 0.0
 end
 
-local function usableAudibleVolumes (vols)
+local function usableVolumes (vols)
   if type (vols) ~= "table" or #vols == 0 then
     return false
   end
-  local any_positive = false
   for _, v in ipairs (vols) do
     if not isVolume (v) then
       return false
     end
-    if v > 0.0 then
-      any_positive = true
-    end
   end
-  return any_positive
+  return true
 end
 
 local function isTargetSpeaker (props)
@@ -232,7 +221,7 @@ SimpleEventHook {
       stored = last_known [key] or loadStreamProps (key)
     end
 
-    local need_volume = not (stored and usableAudibleVolumes (stored.channelVolumes))
+    local need_volume = not (stored and usableVolumes (stored.channelVolumes))
     local need_master = stored ~= nil and stored.volume ~= nil and
         not isPositiveVolume (stored.volume)
 
@@ -244,7 +233,9 @@ SimpleEventHook {
       "Spa:Pod:Object:Param:Props", "Props",
     }
     local new_vols = stored and stored.channelVolumes or nil
-    local new_mute = stored and stored.mute or false
+    -- a stored mute, or a stored volume of 0, stays silent
+    local new_mute = stored ~= nil and
+        (stored.mute == true or stored.volume == 0)
     if need_volume then
       local def = defaultVolume (node)
       local n = channelCount (node, stored)
@@ -253,18 +244,17 @@ SimpleEventHook {
         new_vols [i] = def
       end
       props.channelVolumes = Pod.Array ({ "Spa:Float", table.unpack (new_vols) })
-      props.mute = false
-      new_mute = false
     end
     if need_master then
       props.volume = 1.0
     end
+    props.mute = new_mute
 
     local name = tostring (node.properties ["node.name"])
     if need_volume then
       log:info (node, string.format (
-          "%s: starting audible at default volume %s (key %s)",
-          name, tostring (new_vols [1]), key))
+          "%s: starting at default volume %s, muted %s (key %s)",
+          name, tostring (new_vols [1]), tostring (new_mute), key))
     elseif need_master then
       log:info (node, string.format (
           "%s: resetting unusable stored master volume to 1.0 (key %s)",
