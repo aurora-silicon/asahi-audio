@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
--- Built-in Mac speaker Audio/Sink nodes start audible and at a usable default
--- volume instead of restoring a stale mute/zero volume or starting at 40 %.
+-- Built-in Mac speaker Audio/Sink nodes with nothing stored start audible at a
+-- usable default volume instead of 40 %; a stored zero or mute stays silent.
 -- Run: lua tests/speaker-default-volume.lua conf/aurora-speaker-default.lua
 local script = arg[1] or 'conf/aurora-speaker-default.lua'
 local hooks, state_tbl = {}, {}
@@ -98,7 +98,7 @@ local function fire_change (node)
   track_hook.execute { get_subject = function () return node end }
 end
 
-local function check_vols (pod, count, expected, label)
+local function check_vols (pod, count, expected, label, mute)
   assert (pod ~= nil, label .. ': expected set_param')
   assert (pod.channelVolumes ~= nil, label .. ': missing channelVolumes')
   local vals = pod.channelVolumes.values
@@ -108,7 +108,7 @@ local function check_vols (pod, count, expected, label)
     assert (math.abs (vals[i] - expected) < 1e-6,
         label .. ': ch ' .. (i - 1) .. ' got ' .. tostring (vals[i]) .. ', want ' .. tostring (expected))
   end
-  assert (pod.mute == false, label .. ': expected mute=false, got ' .. tostring (pod.mute))
+  assert (pod.mute == (mute or false), label .. ': got mute=' .. tostring (pod.mute))
   print ('PASS ' .. label)
 end
 
@@ -133,7 +133,7 @@ local n, got = make_node (J713_PROPS)
 fire_add (n)
 check_vols (got (), 12, 0.125, 'fresh sgv2.voicing.j713 -> 0.125 x12 unmuted')
 
--- 2: stored 0.00 MUTED on J713 -> 0.125 x12, unmuted
+-- 2: stored 0.00 MUTED on J713 -> untouched
 clear_state ()
 state_tbl['Audio/Sink:media.name:MacBook Air Speakers'] = {
   mute = true, volume = 1.0,
@@ -141,16 +141,18 @@ state_tbl['Audio/Sink:media.name:MacBook Air Speakers'] = {
 }
 n, got = make_node (J713_PROPS)
 fire_add (n)
-check_vols (got (), 12, 0.125, 'stored 0.00 muted J713 -> 0.125 x12 unmuted')
+assert (got () == nil, 'stored 0.00 muted must stay as it is')
+print ('PASS stored 0.00 muted J713 untouched')
 
--- 3: stored 0.00 unmuted on mono J473 -> 0.125 x1, unmuted
+-- 3: stored 0.00 unmuted on mono J473 -> untouched
 clear_state ()
 state_tbl['Audio/Sink:media.name:Mac mini Speakers'] = {
   mute = false, volume = 1.0, channelVolumes = { 0.0 },
 }
 n, got = make_node (J473_PROPS)
 fire_add (n)
-check_vols (got (), 1, 0.125, 'stored 0.00 mono J473 -> 0.125 x1 unmuted')
+assert (got () == nil, 'stored 0.00 unmuted must stay as it is')
+print ('PASS stored 0.00 mono J473 untouched')
 
 -- 4: stored mute=true with positive volume (incl. 100 %) -> preserved muted
 clear_state ()
@@ -162,14 +164,14 @@ fire_add (n)
 assert (got () == nil, 'deliberate mute at positive volume must stay muted')
 print ('PASS stored mute at 100 % preserved muted')
 
--- 4b: stored mute=true with missing channelVolumes -> default 0.125 unmuted
+-- 4b: stored mute=true with missing channelVolumes -> default 0.125, still muted
 clear_state ()
 state_tbl['Audio/Sink:media.name:MacBook Air Speakers'] = {
   mute = true, volume = 1.0,
 }
 n, got = make_node (J713_PROPS)
 fire_add (n)
-check_vols (got (), 12, 0.125, 'stored mute with missing channelVolumes -> 0.125 x12 unmuted')
+check_vols (got (), 12, 0.125, 'stored mute with missing channelVolumes -> 0.125 x12 muted', true)
 
 -- 5: stored valid positive unmuted volume -> untouched
 clear_state ()
@@ -181,7 +183,16 @@ fire_add (n)
 assert (got () == nil, 'valid positive unmuted volume should not be touched')
 print ('PASS stored positive unmuted volume untouched')
 
--- 6: stored scalar master volume 0.0 with positive channelVolumes -> master reset to 1.0
+-- 4c: unusable stored channelVolumes -> default 0.125, unmuted
+clear_state ()
+state_tbl['Audio/Sink:media.name:Mac mini Speakers'] = {
+  mute = false, volume = 1.0, channelVolumes = { 0 / 0 },
+}
+n, got = make_node (J473_PROPS)
+fire_add (n)
+check_vols (got (), 1, 0.125, 'unusable channelVolumes -> 0.125 x1 unmuted')
+
+-- 6: stored scalar master volume 0.0 -> 1.0, muted: usable again, not loud
 clear_state ()
 state_tbl['Audio/Sink:media.name:Mac mini Speakers'] = {
   mute = false, volume = 0.0, channelVolumes = { 0.216 },
@@ -190,7 +201,20 @@ n, got = make_node (J473_PROPS)
 fire_add (n)
 assert (got () ~= nil and got ().volume == 1.0, 'zero scalar master volume not reset')
 assert (got ().channelVolumes == nil, 'positive channelVolumes should stay')
-print ('PASS zero scalar master volume reset to 1.0')
+assert (got ().mute == true, 'a stored volume of 0 must stay silent')
+print ('PASS zero scalar master volume -> 1.0 muted')
+
+-- 6b: unusable scalar master volume -> 1.0, the stored mute state kept
+for _, m in ipairs ({ false, true }) do
+  clear_state ()
+  state_tbl['Audio/Sink:media.name:Mac mini Speakers'] = {
+    mute = m, volume = -1.0, channelVolumes = { 0.216 },
+  }
+  n, got = make_node (J473_PROPS)
+  fire_add (n)
+  assert (got ().volume == 1.0 and got ().mute == m, 'unusable master, mute ' .. tostring (m))
+end
+print ('PASS unusable scalar master volume -> 1.0, mute kept')
 
 -- 7: custom device.routes.default-sink-volume setting is followed
 clear_state ()
