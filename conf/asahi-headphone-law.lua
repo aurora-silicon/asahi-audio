@@ -230,16 +230,44 @@ local function trustedOwner (client_id)
   return ownerStatus (client_id) == "trusted"
 end
 
-local function deviceById (id)
-  return cutils.get_object_manager ("device"):lookup {
+local function objectManager (kind, source)
+  local om
+  if source then
+    local ok, res = pcall (source.call, source, "get-object-manager", kind)
+    if ok then
+      om = res
+    end
+  end
+  if om then
+    return om
+  end
+  local plugin = Plugin.find ("standard-event-source")
+  if not plugin or plugin == source then
+    return nil
+  end
+  return plugin:call ("get-object-manager", kind)
+end
+
+local function deviceById (id, source)
+  local devices_om = objectManager ("device", source)
+  if not devices_om then
+    return nil
+  end
+  return devices_om:lookup {
     Constraint { "bound-id", "=", id, type = "gobject" },
   }
 end
 
-local function scheduleRescan (context)
-  local source = Plugin.find ("standard-event-source")
+local function scheduleRescan (context, source)
   if source then
-    source:call ("schedule-rescan", context)
+    local ok = pcall (source.call, source, "schedule-rescan", context)
+    if ok then
+      return
+    end
+  end
+  local plugin = Plugin.find ("standard-event-source")
+  if plugin and plugin ~= source then
+    plugin:call ("schedule-rescan", context)
   end
 end
 
@@ -566,8 +594,8 @@ function applyRoutePolicy (device)
   end
 end
 
-local function remute (j)
-  local device = deviceById (j.device_id)
+local function remute (j, source)
+  local device = deviceById (j.device_id, source)
   if device then
     applyRoutePolicy (device)
   end
@@ -608,7 +636,7 @@ end
 
 -- the filter cannot do its job: unload it, and keep the jack muted until
 -- it is plugged in again
-local function fail (j, why)
+local function fail (j, why, source)
   if not j.module then
     return
   end
@@ -617,10 +645,10 @@ local function fail (j, why)
       "; the jack stays muted until it is plugged in again")
   retire (j)
   j.failed = true
-  remute (j)
+  remute (j, source)
 end
 
-local function armTimer (j)
+local function armTimer (j, source)
   if j.timer then
     j.timer:destroy ()
   end
@@ -629,14 +657,14 @@ local function armTimer (j)
     if jacks [j.name] == j and j.gen == gen then
       j.timer = nil
       if j.module and not j.verdict then
-        fail (j, "not ready within " .. CONFIRM_MS .. " ms")
+        fail (j, "not ready within " .. CONFIRM_MS .. " ms", source)
       end
     end
     return false
   end)
 end
 
-local function loadFilter (j)
+local function loadFilter (j, source)
   generation = generation + 1
   local gen = generation
   local args, capture, playback = filterArgs (j.path, j.name, gen)
@@ -661,20 +689,24 @@ local function loadFilter (j)
   log:info ("loaded the volume-law filter of " .. j.name .. " from " .. j.path ..
       " (generation " .. gen .. ")")
   j.module = module
-  armTimer (j)
+  armTimer (j, source)
   publish (j)
 end
 
+local tryMigrate
+
 -- load or unload the filter of a jack node to match its route
-function reconcile (j)
-  local device = deviceById (j.device_id)
+function reconcile (j, source, device)
+  device = device or deviceById (j.device_id, source)
   if not device then
     -- device-added reconciles once the device is there
     return
   end
   if routePlugged (device, j.cpd) then
     if not j.module and not j.failed then
-      loadFilter (j)
+      loadFilter (j, source)
+    elseif j.module and j.mig and (j.mig.plan or j.mig.need_device) then
+      tryMigrate (j, source, device)
     end
   else
     retire (j)
@@ -744,7 +776,19 @@ local function guardedJack (node_id)
   return nil
 end
 
-local function unlinkDirect (j, out_id, link)
+local function lookupSiLink (si_om, si_id, si_target_id)
+  return si_om:lookup {
+    type = "SiLink",
+    Constraint { "out.item.id", "=", si_id },
+    Constraint { "in.item.id", "=", si_target_id },
+  } or si_om:lookup {
+    type = "SiLink",
+    Constraint { "in.item.id", "=", si_id },
+    Constraint { "out.item.id", "=", si_target_id },
+  }
+end
+
+local function unlinkDirect (j, out_id, link, source)
   if purging [link.id] then
     return
   end
@@ -752,47 +796,61 @@ local function unlinkDirect (j, out_id, link)
   log:warning (string.format (
       "removing the direct link from node %s to %s: only its volume-law " ..
       "filter plays there", tostring (out_id), j.name))
-  local si_om = cutils.get_object_manager ("session-item")
-  local out_si = si_om:lookup {
+  local si_om = objectManager ("session-item", source)
+  local out_si = si_om and si_om:lookup {
     type = "SiLinkable",
     Constraint { "node.id", "=", tostring (out_id) },
   }
-  local in_si = si_om:lookup {
+  local in_si = si_om and si_om:lookup {
     type = "SiLinkable",
     Constraint { "node.id", "=", tostring (j.node_id) },
   }
-  local silink = out_si and in_si and lutils.lookupLink (out_si.id, in_si.id)
+  local silink = out_si and in_si and lookupSiLink (si_om, out_si.id, in_si.id)
   if silink then
     local flags = lutils:get_flags (out_si.id)
     if flags.peer_id == in_si.id then
       flags.peer_id = nil
     end
     if silink.properties:get_boolean ("is.role.policy.link") then
-      lutils.clearPriorityMediaRoleLink (silink)
+      local ok, err = pcall (lutils.clearPriorityMediaRoleLink, silink)
+      if not ok then
+        log:warning ("cannot clear priority media role link: " .. tostring (err))
+      end
     end
     silink:remove ()
   else
     link:request_destroy ()
   end
   -- the stream gets a new target, which the hooks below keep off the jack
-  scheduleRescan ("linking")
+  scheduleRescan ("linking", source)
 end
 
 -- remove every link into the jack node but the filter's own; true if
--- there was one
-local function purgeDirectLinks (j)
+-- there was one (or if links/nodes cannot be inspected)
+local function purgeDirectLinks (j, source)
+  local links_om = objectManager ("link", source)
+  if not links_om then
+    return true
+  end
+  local nodes_om = objectManager ("node", source)
   local found = false
-  local nodes_om = cutils.get_object_manager ("node")
-  for l in cutils.get_object_manager ("link"):iterate () do
+  for l in links_om:iterate () do
     local p = l.properties
     local out_id = tonumber (p ["link.output.node"])
     if tonumber (p ["link.input.node"]) == j.node_id then
-      local out = nodes_om:lookup {
-        Constraint { "bound-id", "=", out_id, type = "gobject" },
-      }
-      if not out or not allowedPlayback (j, out.properties, out_id) then
+      if not nodes_om then
         found = true
-        unlinkDirect (j, out_id, l)
+        if not j.pb or out_id ~= j.pb.id then
+          unlinkDirect (j, out_id, l, source)
+        end
+      else
+        local out = nodes_om:lookup {
+          Constraint { "bound-id", "=", out_id, type = "gobject" },
+        }
+        if not out or not allowedPlayback (j, out.properties, out_id) then
+          found = true
+          unlinkDirect (j, out_id, l, source)
+        end
       end
     end
   end
@@ -801,7 +859,7 @@ end
 
 local evaluate
 
-local function watchLink (l)
+local function watchLink (l, source)
   if watched_links [l.id] then
     return
   end
@@ -811,7 +869,7 @@ local function watchLink (l)
         " -> " .. tostring (new_state))
     for _, j in pairs (jacks) do
       if j.module then
-        evaluate (j)
+        evaluate (j, source)
       end
     end
   end)
@@ -819,8 +877,9 @@ end
 
 -- the channel a port of the given node names (audio.channel), or nil while
 -- the port, or its channel, is not known
-local function portChannel (port_id, node_id)
-  local port = port_id and cutils.get_object_manager ("port"):lookup {
+local function portChannel (port_id, node_id, source)
+  local ports_om = port_id and objectManager ("port", source)
+  local port = ports_om and ports_om:lookup {
     Constraint { "bound-id", "=", port_id, type = "gobject" },
   }
   if not port or tonumber (port.properties ["node.id"]) ~= node_id then
@@ -853,20 +912,24 @@ end
 -- one negotiated port link per channel, each from the stream's port of a
 -- channel into the jack's port of the same channel (FL to FL, FR to FR),
 -- both ports known by their channel
-local function playbackLinked (j)
+local function playbackLinked (j, source)
   local want, n_want = expectedChannels (j.pb)
   if not want then
     log:warning (string.format ("the volume-law filter of %s names no " ..
         "usable channel positions", j.name))
     return false
   end
+  local links_om = objectManager ("link", source)
+  if not links_om then
+    return false
+  end
   local outs, ins, covered = {}, {}, {}
   local n_out, n_in, n_links = 0, 0, 0
   local links = {}
-  for l in cutils.get_object_manager ("link"):iterate () do
+  for l in links_om:iterate () do
     if tonumber (l.properties ["link.output.node"]) == j.pb.id then
       -- every link of the stream: a state change of any evaluates again
-      watchLink (l)
+      watchLink (l, source)
       table.insert (links, l)
     end
   end
@@ -899,7 +962,8 @@ local function playbackLinked (j)
       n_links = n_links + 1
       -- a port whose channel is not known yet is no verdict: the port's
       -- arrival evaluates again
-      local oc, ic = portChannel (op, j.pb.id), portChannel (ip, j.node_id)
+      local oc, ic = portChannel (op, j.pb.id, source),
+          portChannel (ip, j.node_id, source)
       if not oc or not ic then
         return false
       end
@@ -930,13 +994,19 @@ local function endpointReady (ep)
   return ep ~= nil and ep.confirmed and ep.ok and ep.state_ok
 end
 
-evaluate = function (j)
+evaluate = function (j, source)
   if jacks [j.name] ~= j then
     return
   end
+  if j.mig and (j.mig.plan or j.mig.need_device) then
+    tryMigrate (j, source)
+    if jacks [j.name] ~= j then
+      return
+    end
+  end
   -- the jack node belongs to the filter's playback alone, whatever the
   -- state of the filter
-  local direct = purgeDirectLinks (j)
+  local direct = purgeDirectLinks (j, source)
   -- a pending migration may still change the sink's volume and mute; a
   -- node that claims a role while its owner is unknown may be a second one
   local ok = j.module ~= nil and not j.raw_error and not direct and
@@ -945,7 +1015,7 @@ evaluate = function (j)
       j.cap.client ~= nil and j.cap.client == j.pb.client and
       trustedOwner (j.cap.client)
   if ok then
-    ok = playbackLinked (j)
+    ok = playbackLinked (j, source)
   end
   if ok ~= (j.verdict == true) then
     local was = j.verdict
@@ -959,17 +1029,17 @@ evaluate = function (j)
           tostring (j.gen) .. ")")
     elseif was and j.module then
       log:info ("volume-law filter of " .. j.name .. " no longer ready")
-      armTimer (j)
+      armTimer (j, source)
     end
     publish (j)
   end
-  remute (j)
+  remute (j, source)
 end
 
 -- migration of the route's stored props to the filter's sink
 
-local function lawKey (j)
-  local device = deviceById (j.device_id)
+local function lawKey (j, source, device)
+  device = device or deviceById (j.device_id, source)
   local route = device and device.properties [ROUTE_PROP]
   local name = device and device.properties ["device.name"]
   return route and name and (name .. ":" .. route) or nil
@@ -1156,8 +1226,8 @@ end
 -- state file shows: read once a route change has had time to reach it.
 -- Returns the record; or nil and the time to wait (µs) before the state
 -- files can be read; or nil if the device is not known
-local function storedRouteRecord (j)
-  local device = deviceById (j.device_id)
+local function storedRouteRecord (j, source, device)
+  device = device or deviceById (j.device_id, source)
   local dev_name = device and device.properties ["device.name"]
   local route = device and device.properties [ROUTE_PROP]
   if not dev_name or not route then
@@ -1244,36 +1314,42 @@ end
 -- the migration is decided: readiness may follow, once the decision is on
 -- the disk (a write that fails keeps it pending and the route muted; the
 -- next report of the sink tries again)
-local function resolveMigration (j, status)
+local function resolveMigration (j, status, source)
   if status and not setMig (j.mig.key, status) then
     log:warning ("headphone route " .. j.mig.key .. ": the decision (" ..
         status .. ") could not be saved; the jack stays muted")
-    evaluate (j)
+    evaluate (j, source)
     return
   end
   if j.mig.defer then
     j.mig.defer:destroy ()
   end
   j.mig = nil
-  evaluate (j)
+  evaluate (j, source)
 end
 
-local function tryMigrate (j)
+local planMigration
+
+tryMigrate = function (j, source, device)
   local mig, ep = j.mig, j.cap
   if not mig or not ep or not j.module then
+    return
+  end
+  if mig.plan then
+    planMigration (j, mig.rec, source, device)
     return
   end
   if mig.keep then
     -- a terminal "kept" decision whose earlier save failed: retry before
     -- allowing readiness
-    resolveMigration (j, "kept")
+    resolveMigration (j, "kept", source)
     return
   end
   if mig.target and sameState (ep.intended, mig.target) then
     -- applied; done once the sink reports it
     finishMigration (j)
     if not j.mig then
-      evaluate (j)
+      evaluate (j, source)
     end
     return
   end
@@ -1282,7 +1358,7 @@ local function tryMigrate (j)
       (ep.confirmed and ep.last and not sameState (ep.last, mig.expect)) then
     log:info ("keeping the volume of " .. j.capture ..
         ": it changed before the headphone route's volume could move")
-    resolveMigration (j, "kept")
+    resolveMigration (j, "kept", source)
     return
   end
   -- a target already chosen (an interrupted migration) is kept: the
@@ -1292,14 +1368,29 @@ local function tryMigrate (j)
     if not Settings.get_boolean ("device.restore-routes") then
       -- WirePlumber restores no route props now: nothing to take over at
       -- this plug (the pending marker stays, for a plug with it on)
-      resolveMigration (j, nil)
+      resolveMigration (j, nil, source)
       return
     end
-    local device = deviceById (j.device_id)
-    if j.legacy ~= nil and (not device or j.legacy_dev_obj ~= device.id) then
+    local dev = device
+    if not dev then
+      local devices_om = objectManager ("device", source)
+      if not devices_om then
+        mig.need_device = true
+        return
+      end
+      dev = devices_om:lookup {
+        Constraint { "bound-id", "=", j.device_id, type = "gobject" },
+      }
+    end
+    if j.legacy ~= nil and (not dev or j.legacy_dev_obj ~= dev.id) then
       -- cached selection belonged to a previous device proxy
       j.legacy, j.legacy_dev_obj = nil, nil
     end
+    if not dev then
+      mig.need_device = true
+      return
+    end
+    mig.need_device = nil
     local rec = j.legacy
     if rec ~= nil and mig.defer then
       -- a selection came before the state files could be read
@@ -1314,7 +1405,7 @@ local function tryMigrate (j)
       -- no selection of the route delivered its stored props (WirePlumber
       -- need not select it at this plug): what WirePlumber stored for it
       local wait
-      rec, wait = storedRouteRecord (j)
+      rec, wait = storedRouteRecord (j, source, dev)
       if rec == nil then
         if wait then
           -- a route change may not be on the disk yet: decide once it is,
@@ -1325,7 +1416,7 @@ local function tryMigrate (j)
           mig.defer = Core.timeout_add (math.ceil (wait / 1000), function ()
             if jacks [j.name] == j and j.gen == gen and j.mig == mig then
               mig.defer = nil
-              tryMigrate (j)
+              tryMigrate (j, source)
             end
             return false
           end)
@@ -1335,7 +1426,7 @@ local function tryMigrate (j)
     end
     if not rec.present then
       log:info ("headphone route " .. mig.key .. ": no stored volume to move")
-      resolveMigration (j, "done")
+      resolveMigration (j, "done", source)
       return
     end
     target = legacyTarget (rec, ep.intended)
@@ -1360,7 +1451,7 @@ local function tryMigrate (j)
   if sameState (target, ep.intended) then
     finishMigration (j)
     if not j.mig then
-      evaluate (j)
+      evaluate (j, source)
     end
     return
   end
@@ -1369,18 +1460,36 @@ local function tryMigrate (j)
   ep.intended = target
   ep.confirmed, ep.ok = false, false
   writeProps (ep.node, target.vols, target.mute)
-  evaluate (j)
-  probe (j, "cap")
+  evaluate (j, source)
+  probe (j, "cap", source)
 end
 
 -- decide, when the sink appears, whether the route's props move to it
-local function planMigration (j, rec)
+-- (or retry once device lookup recovers if it was deferred)
+planMigration = function (j, rec, source, device)
+  local was_deferred = j.mig ~= nil and j.mig.plan == true
   j.mig = nil
   if not hutils.restore_enabled () then
+    if was_deferred then
+      evaluate (j, source)
+    end
     return
   end
-  local key = lawKey (j)
+  if not j.cap or not j.module then
+    return
+  end
+  local dev = device or deviceById (j.device_id, source)
+  if not dev then
+    -- device lookup is temporarily unavailable: keep migration planning
+    -- pending (and the jack fail-closed muted) until the device is known
+    j.mig = { plan = true, rec = rec }
+    return
+  end
+  local key = lawKey (j, source, dev)
   if not key then
+    if was_deferred then
+      evaluate (j, source)
+    end
     return
   end
   local m = migState (key)
@@ -1396,13 +1505,16 @@ local function planMigration (j, rec)
     m.unsaved = not setMig (key, m)
   end
   if m and m.status ~= "pending" then
+    if was_deferred then
+      evaluate (j, source)
+    end
     return
   end
   if not m then
     if not rec or rec.source ~= "default" then
       log:info ("keeping the stored volume of " .. j.capture)
       j.mig = { key = key, keep = true }
-      resolveMigration (j, "kept")
+      resolveMigration (j, "kept", source)
       return
     end
     m = { expect = { vols = copyList (now.vols), mute = now.mute } }
@@ -1415,18 +1527,18 @@ local function planMigration (j, rec)
     log:info ("keeping the volume of " .. j.capture .. ": it changed since " ..
         "the headphone route's volume was to move")
     j.mig = { key = key, keep = true }
-    resolveMigration (j, "kept")
+    resolveMigration (j, "kept", source)
     return
   end
   j.mig = { key = key, expect = m.expect, target = m.target, unsaved = m.unsaved }
-  tryMigrate (j)
+  tryMigrate (j, source, dev)
 end
 
 -- a selection of the jack's route: the props it carries are what
 -- WirePlumber stores for the route now, for this plug and this device proxy
 -- only, and only while device.restore-routes is on (with it off, they are
 -- nothing stored)
-local function noteLegacy (j, device, props)
+local function noteLegacy (j, device, props, source)
   if not j or not (j.module or routePlugged (device, j.cpd)) then
     return
   end
@@ -1438,7 +1550,7 @@ local function noteLegacy (j, device, props)
   end
   -- a selection that comes after the sink appeared
   if j.mig then
-    tryMigrate (j)
+    tryMigrate (j, source, device)
   end
 end
 
@@ -1459,7 +1571,7 @@ end)
 
 -- a report of the node's Props that came from the server after the node
 -- appeared (a params-changed event or an enumeration)
-local function observe (j, role, vols, mute)
+local function observe (j, role, vols, mute, source)
   local ep = j [role]
   if not ep then
     return
@@ -1501,15 +1613,15 @@ local function observe (j, role, vols, mute)
       if ep.confirmed and j.mig then
         -- completes a move the sink acknowledged, or retries a decision
         -- whose write failed, with this report
-        tryMigrate (j)
+        tryMigrate (j, source)
       end
     end
   end
-  evaluate (j)
+  evaluate (j, source)
 end
 
 -- ask the server for the node's Props (the cached ones may predate a write)
-probe = function (j, role)
+probe = function (j, role, source)
   local ep = j [role]
   if not ep then
     return
@@ -1525,10 +1637,11 @@ probe = function (j, role)
       log:warning (j [role].node, "cannot read the Props of a volume-law " ..
           "filter node: " .. tostring (err) .. "; the jack stays muted")
       j [role].ok = false
-      evaluate (j)
+      evaluate (j, source)
       return
     end
-    observe (j, role, propsFrom (it:iterate ()))
+    local vols, mute = propsFrom (it:iterate ())
+    observe (j, role, vols, mute, source)
   end)
 end
 
@@ -1548,7 +1661,7 @@ local function roleText (role)
   return role == "cap" and "its sink" or "its playback stream"
 end
 
-local function addEndpoint (j, role, node)
+local function addEndpoint (j, role, node, source)
   local id = node ["bound-id"]
   local props = node.properties
   local client = tonumber (props ["client.id"])
@@ -1561,8 +1674,8 @@ local function addEndpoint (j, role, node)
         "volume-law filter of %s is not known yet; waiting for it",
         tostring (props ["client.id"]), j.name))
     j.waiting = j.waiting or {}
-    j.waiting [node.id] = { node = node, role = role }
-    evaluate (j)
+    j.waiting [node.id] = { node = node, role = role, source = source }
+    evaluate (j, source)
     return
   end
   if j.waiting then
@@ -1572,20 +1685,20 @@ local function addEndpoint (j, role, node)
     log:warning (node, string.format ("node of client %s claims to be the " ..
         "volume-law filter of %s, but that client is not WirePlumber's; ignored",
         tostring (props ["client.id"]), j.name))
-    evaluate (j)
+    evaluate (j, source)
     return
   end
   if j [role] then
     if j [role].obj ~= node.id then
       -- two nodes of WirePlumber's own claim one role: which one plays is
       -- unknown
-      fail (j, "a second node claims to be " .. roleText (role))
+      fail (j, "a second node claims to be " .. roleText (role), source)
     end
     return
   end
   local other = j [role == "cap" and "pb" or "cap"]
   if other and other.client ~= client then
-    fail (j, "its two nodes have different owners")
+    fail (j, "its two nodes have different owners", source)
     return
   end
   local positions = positionsOf (props)
@@ -1599,7 +1712,7 @@ local function addEndpoint (j, role, node)
   -- a node that is in error already sends no further transition
   local node_state, node_err = node:get_state ()
   if node_state == "error" then
-    fail (j, roleText (role) .. " is in error: " .. tostring (node_err))
+    fail (j, roleText (role) .. " is in error: " .. tostring (node_err), source)
     return
   end
   ep.state_ok = validState (node_state)
@@ -1618,14 +1731,14 @@ local function addEndpoint (j, role, node)
     end
     log:info (node, "volume-law filter sink of " .. j.name .. " (generation " ..
         tostring (j.gen) .. ") must report " .. stateText (ep.intended))
-    planMigration (j, rec)
+    planMigration (j, rec, source)
   else
     ep.intended = { vols = fill (1.0, n), mute = false }
     -- a select-target that ran before this saw no endpoint
-    scheduleRescan ("linking")
+    scheduleRescan ("linking", source)
   end
-  evaluate (j)
-  probe (j, role)
+  evaluate (j, source)
+  probe (j, role, source)
 end
 
 -- a client arrived: try the waiting nodes of every current filter again
@@ -1634,7 +1747,8 @@ admitWaiting = function ()
     if j.module and j.waiting then
       local list = {}
       for obj, w in pairs (j.waiting) do
-        table.insert (list, { obj = obj, node = w.node, role = w.role })
+        table.insert (list, { obj = obj, node = w.node, role = w.role,
+                              source = w.source })
       end
       table.sort (list, function (a, b) return a.obj < b.obj end)
       for _, w in ipairs (list) do
@@ -1644,7 +1758,7 @@ admitWaiting = function ()
             j.waiting [w.obj] and cur == j and role == w.role then
           if ownerStatus (tonumber (w.node.properties ["client.id"])) ~= "unknown" then
             j.waiting [w.obj] = nil
-            addEndpoint (j, w.role, w.node)
+            addEndpoint (j, w.role, w.node, w.source)
           end
         end
       end
@@ -1674,15 +1788,45 @@ local function isGuarded (si_target)
   return guardedJack (tonumber (si_target.properties ["node.id"]))
 end
 
+local function defaultLinkable (si_props, om)
+  local default_nodes = Plugin.find ("default-nodes-api")
+  if not default_nodes or not si_props ["media.type"] then
+    return nil
+  end
+  local target_direction = cutils.getTargetDirection (si_props)
+  local target_media_class = si_props ["media.type"] ..
+      (target_direction == "input" and "/Sink" or "/Source")
+  local ok, def_node_id = pcall (default_nodes.call, default_nodes,
+      "get-default-node", target_media_class)
+  if not ok or def_node_id == nil then
+    return nil
+  end
+  return om:lookup {
+    type = "SiLinkable",
+    Constraint { "item.factory.name", "c", "si-audio-adapter", "si-node" },
+    Constraint { "node.id", "=", tostring (def_node_id) },
+  }
+end
+
+local function canLinkSafe (si_props, target)
+  local ok, res = pcall (lutils.canLink, si_props, target)
+  return ok and res == true
+end
+
 -- the default target, or the best one as linking/find-best-target.lua
 -- picks it, leaving out the jack nodes behind a volume-law filter
-local function alternativeTarget (si, si_props, om)
-  local def = lutils.findDefaultLinkable (si)
-  if def and not isGuarded (def) and lutils.canLink (si_props, def) and
+local function alternativeTarget (si, si_props, om, source)
+  om = om or objectManager ("session-item", source)
+  if not om then
+    return nil
+  end
+  local def = defaultLinkable (si_props, om)
+  if def and not isGuarded (def) and canLinkSafe (si_props, def) and
       (lutils.checkPassthroughCompatibility (si, def)) then
     return def
   end
   local direction = cutils.getTargetDirection (si_props)
+  local devices_om = objectManager ("device", source)
   local best, best_prio, best_plugged = nil, 0, 0
   for t in om:iterate {
     type = "SiLinkable",
@@ -1694,8 +1838,8 @@ local function alternativeTarget (si, si_props, om)
     local tnode = t:get_associated_proxy ("node")
     local group = tnode and tnode.properties ["node.link-group"]
     if isGuarded (t) or (group and futils.is_filter_smart (direction, group)) or
-        not lutils.canLink (si_props, t) or
-        not lutils.haveAvailableRoutes (tp) or
+        not canLinkSafe (si_props, t) or
+        (devices_om and not lutils.haveAvailableRoutes (tp, devices_om)) or
         not (lutils.checkPassthroughCompatibility (si, t)) then
       goto next_target
     end
@@ -1765,7 +1909,7 @@ SimpleEventHook {
     },
   },
   execute = function (event)
-    local _, om, si, si_props, si_flags, target =
+    local source, om, si, si_props, si_flags, target =
         lutils:unwrap_select_target_event (event)
 
     -- the filter's playback stream: its own jack node, nothing else
@@ -1796,7 +1940,7 @@ SimpleEventHook {
     if not j then
       return
     end
-    local alt = alternativeTarget (si, si_props, om)
+    local alt = alternativeTarget (si, si_props, om, source)
     log:info (si, string.format ("... %s may not link to %s directly; %s",
         tostring (si_props ["node.name"]), j.name,
         alt and ("linking to " .. tostring (alt.properties ["node.name"])) or
@@ -1840,8 +1984,9 @@ SimpleEventHook {
     -- a node that is in error already sends no further transition
     j.raw_error = not validState ((node:get_state ()))
     jacks [name] = j
-    reconcile (j)
-    evaluate (j)
+    local source = event:get_source ()
+    reconcile (j, source)
+    evaluate (j, source)
   end
 }:register ()
 
@@ -1862,7 +2007,7 @@ SimpleEventHook {
       retire (j)
       jacks [j.name] = nil
       -- the device may outlive its node: its route stays muted
-      remute (j)
+      remute (j, event:get_source ())
     end
   end
 }:register ()
@@ -1880,6 +2025,7 @@ SimpleEventHook {
   execute = function (event)
     local device = event:get_subject ()
     local id = device ["bound-id"]
+    local source = event:get_source ()
     watchRoutes (device)
     for _, j in pairs (jacks) do
       if j.device_id == id then
@@ -1888,7 +2034,7 @@ SimpleEventHook {
           -- cached selection before reconciling
           j.legacy, j.legacy_dev_obj = nil, nil
         end
-        reconcile (j)
+        reconcile (j, source, device)
       end
     end
     applyRoutePolicy (device)
@@ -1906,10 +2052,12 @@ SimpleEventHook {
     },
   },
   execute = function (event)
-    local id = event:get_subject () ["bound-id"]
+    local device = event:get_subject ()
+    local id = device ["bound-id"]
+    local source = event:get_source ()
     for _, j in pairs (jacks) do
       if j.device_id == id then
-        reconcile (j)
+        reconcile (j, source, device)
       end
     end
   end
@@ -1930,6 +2078,13 @@ SimpleEventHook {
     local device = event:get_subject ()
     noteRouteReport (device)
     if device.properties and device.properties [ROUTE_PROP] then
+      local id = device ["bound-id"]
+      local source = event:get_source ()
+      for _, j in pairs (jacks) do
+        if j.device_id == id and j.mig and (j.mig.plan or j.mig.need_device) then
+          tryMigrate (j, source, device)
+        end
+      end
       applyRoutePolicy (device)
     end
   end
@@ -1969,9 +2124,10 @@ SimpleEventHook {
     end
 
     -- record what WirePlumber stored for each route before applying
+    local source = event:get_source ()
     for _, f in ipairs (found) do
       noteLegacy (jackForRoute (device ["bound-id"], tonumber (f.device_id)),
-          device, f.props)
+          device, f.props, source)
     end
     watchRoutes (device)
     event:set_data ("asahi.headphones.selected", true)
@@ -2036,8 +2192,15 @@ AsyncEventHook {
         end
         local device = event:get_subject ()
         local dev_id = device ["bound-id"]
+        local source = event:get_source ()
         Core.sync (function ()
-          if deviceById (dev_id) == device then
+          if deviceById (dev_id, source) == device then
+            for _, j in pairs (jacks) do
+              if j.device_id == dev_id and j.mig and
+                  (j.mig.plan or j.mig.need_device) then
+                tryMigrate (j, source, device)
+              end
+            end
             applyRoutePolicy (device)
           end
           transition:advance ()
@@ -2064,7 +2227,7 @@ SimpleEventHook {
       log:debug (node, "node of an earlier volume-law filter generation; ignored")
       return
     end
-    addEndpoint (j, role, node)
+    addEndpoint (j, role, node, event:get_source ())
   end
 }:register ()
 
@@ -2081,7 +2244,8 @@ SimpleEventHook {
     local node = event:get_subject ()
     local j, role = endpointByObj (node.id)
     if j then
-      observe (j, role, propsFrom (node:iterate_params ("Props")))
+      local vols, mute = propsFrom (node:iterate_params ("Props"))
+      observe (j, role, vols, mute, event:get_source ())
     end
   end
 }:register ()
@@ -2097,16 +2261,17 @@ SimpleEventHook {
   execute = function (event)
     -- the proxy may be gone: by the local id recorded at the addition
     local obj = event:get_subject ().id
+    local source = event:get_source ()
     local j, role = endpointByObj (obj)
     endpoint_objs [obj] = nil
     if j then
-      fail (j, roleText (role) .. " went away")
+      fail (j, roleText (role) .. " went away", source)
     end
     -- a node that waited for its owner
     for _, w in pairs (jacks) do
       if w.waiting and w.waiting [obj] then
         w.waiting [obj] = nil
-        evaluate (w)
+        evaluate (w, source)
       end
     end
   end
@@ -2127,22 +2292,23 @@ SimpleEventHook {
   },
   execute = function (event)
     local node = event:get_subject ()
+    local source = event:get_source ()
     local new_state = event:get_properties () ["event.subject.new-state"]
     local j, role = endpointByObj (node.id)
     if j then
       if new_state == "error" then
         local _, err = node:get_state ()
-        fail (j, roleText (role) .. " is in error: " .. tostring (err))
+        fail (j, roleText (role) .. " is in error: " .. tostring (err), source)
       else
         j [role].state_ok = validState (new_state)
-        evaluate (j)
+        evaluate (j, source)
       end
       return
     end
     j = jackByObj (node.id)
     if j then
       j.raw_error = not validState (new_state)
-      evaluate (j)
+      evaluate (j, source)
     end
   end
 }:register ()
@@ -2179,9 +2345,10 @@ SimpleEventHook {
       out_id = tonumber (p ["link.output.node"])
       link_objs [obj] = { in_id = in_id, out_id = out_id }
     end
+    local source = event:get_source ()
     for _, j in pairs (jacks) do
       if in_id == j.node_id or (j.pb and out_id == j.pb.id) then
-        evaluate (j)
+        evaluate (j, source)
       end
     end
   end
@@ -2201,9 +2368,10 @@ SimpleEventHook {
     if not node_id then
       return
     end
+    local source = event:get_source ()
     for _, j in pairs (jacks) do
       if node_id == j.node_id or (j.pb and node_id == j.pb.id) then
-        evaluate (j)
+        evaluate (j, source)
       end
     end
   end
@@ -2225,8 +2393,9 @@ SimpleEventHook {
     },
   },
   execute = function (event)
+    local source = event:get_source ()
     for _, j in pairs (jacks) do
-      evaluate (j)
+      evaluate (j, source)
     end
   end
 }:register ()
