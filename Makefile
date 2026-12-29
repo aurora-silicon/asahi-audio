@@ -56,7 +56,7 @@ core:
 	install -dDm0755 $(DESTDIR)/$(DATA_DIR)/wireplumber/wireplumber.conf.d/
 	install -dDm0755 $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire.conf.d/
 	install -dDm0755 $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire-pulse.conf.d/
-	install -pm0644 conf/wireplumber.conf $(DESTDIR)/$(DATA_DIR)/wireplumber/wireplumber.conf.d/99-asahi.conf
+	install -pm0644 conf/wireplumber.conf $(DESTDIR)/$(DATA_DIR)/wireplumber/wireplumber.conf.d/99-aurora.conf
 	install -pm0644 conf/asahi-lock-volume.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-lock-volume.lua
 	install -pm0644 conf/asahi-unplugged-routes.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-unplugged-routes.lua
 	install -pm0644 conf/asahi-hide-devices.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-hide-devices.lua
@@ -67,8 +67,8 @@ core:
 	install -pm0644 conf/aurora-speaker-default.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/node/aurora-speaker-default.lua
 	install -pm0644 conf/aurora-network-sinks.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-network-sinks.lua
 	install -pm0644 conf/aurora-raw-speakers.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-raw-speakers.lua
-	install -pm0644 conf/pipewire.conf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire.conf.d/99-asahi.conf
-	install -pm0644 conf/pipewire.conf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire-pulse.conf.d/99-asahi.conf
+	install -pm0644 conf/pipewire.conf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire.conf.d/99-aurora.conf
+	install -pm0644 conf/pipewire.conf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire-pulse.conf.d/99-aurora.conf
 	install -dDm0755 $(DESTDIR)/$(DATA_DIR)/asahi-audio/
 
 j%: core
@@ -88,6 +88,7 @@ install: aliases core j274 j293 j313 j314 j316 j413 j415 j375 j604 j614 j616 j70
 
 uninstall:
 	rm -rf $(DESTDIR)/$(DATA_DIR)/asahi-audio/
+	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/wireplumber.conf.d/99-aurora.conf
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/wireplumber.conf.d/99-asahi.conf
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-limit-volume.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-lock-volume.lua
@@ -100,5 +101,7 @@ uninstall:
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-raw-speakers.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-headphone-law.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/lib/asahi-headphone-utils.lua
+	rm -rf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire.conf.d/99-aurora.conf
 	rm -rf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire.conf.d/99-asahi.conf
+	rm -rf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire-pulse.conf.d/99-aurora.conf
 	rm -rf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire-pulse.conf.d/99-asahi.conf

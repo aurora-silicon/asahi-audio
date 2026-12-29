@@ -6,13 +6,13 @@
 -- Before speakerguardd v2 owns a Mac's speakers (a fresh install before
 -- aurora-speaker-upgrade, a Mac whose self-check refused, the legacy
 -- opt-out), WirePlumber has a node for the speaker PCM itself: the UCM
--- "Speaker" device, or the node 99-asahi.conf names
+-- "Speaker" device, or the node 99-aurora.conf names
 -- alsa_output.platform-sound.RawSpeakers. Nothing but the kernel's floor
 -- stands between it and the amps. With no other sink it became the default
 -- sink at 100 %, and a stream with no target was linked to it; once chosen
 -- it also stayed in WirePlumber's history of chosen sinks.
 --
--- 99-asahi.conf sets aurora.speakers.raw = true on that node (and its
+-- 99-aurora.conf sets aurora.speakers.raw = true on that node (and its
 -- priorities to 0). For such a node:
 --
 -- * it is left out of the candidates for the default sink and the default
