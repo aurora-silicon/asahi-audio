@@ -35,8 +35,8 @@ trap cleanup EXIT
 mkdir -p "$TMPD/pipewire.conf.d" "$TMPD/pipewire-pulse.conf.d" "$TMPD/empty"
 ln -s "$PW_SHARE/pipewire.conf" "$TMPD/pipewire.conf"
 ln -s "$PW_SHARE/pipewire-pulse.conf" "$TMPD/pipewire-pulse.conf"
-cp "$CONF_FILE" "$TMPD/pipewire.conf.d/99-asahi.conf"
-cp "$CONF_FILE" "$TMPD/pipewire-pulse.conf.d/99-asahi.conf"
+cp "$CONF_FILE" "$TMPD/pipewire.conf.d/99-aurora.conf"
+cp "$CONF_FILE" "$TMPD/pipewire-pulse.conf.d/99-aurora.conf"
 
 fail=0
 

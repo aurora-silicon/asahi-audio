@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 -- Run the real raw-speaker hooks on WirePlumber's select-default-node and
--- select-target events, and check the 99-asahi.conf rule that marks the node.
+-- select-target events, and check the 99-aurora.conf rule that marks the node.
 -- Run: lua tests/raw-speakers-default.lua conf/aurora-raw-speakers.lua conf/wireplumber.conf
 local hooks = {}
 local logged = {}
@@ -31,7 +31,7 @@ local function expect (got, want, what)
   print ('PASS ' .. what)
 end
 
--- 99-asahi.conf: the speaker PCM's rule sets the marker and priority 0.
+-- 99-aurora.conf: the speaker PCM's rule sets the marker and priority 0.
 do
   local f = assert (io.open (arg[2] or 'conf/wireplumber.conf'))
   local conf = f:read ('a')
