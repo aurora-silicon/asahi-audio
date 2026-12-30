@@ -65,6 +65,7 @@ core:
 	install -pm0644 conf/asahi-headphone-utils.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/lib/asahi-headphone-utils.lua
 	install -pm0644 conf/asahi-restore-volume.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/node/asahi-restore-volume.lua
 	install -pm0644 conf/aurora-speaker-default.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/node/aurora-speaker-default.lua
+	install -pm0644 conf/aurora-audio-group.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/node/aurora-audio-group.lua
 	install -pm0644 conf/aurora-network-sinks.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-network-sinks.lua
 	install -pm0644 conf/aurora-raw-speakers.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-raw-speakers.lua
 	install -pm0644 conf/aurora-speaker-rates.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-speaker-rates.lua
@@ -98,6 +99,7 @@ uninstall:
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-jack-switch.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/node/asahi-restore-volume.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/node/aurora-speaker-default.lua
+	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/node/aurora-audio-group.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-network-sinks.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-raw-speakers.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-speaker-rates.lua
