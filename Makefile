@@ -68,6 +68,7 @@ core:
 	install -pm0644 conf/aurora-audio-group.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/node/aurora-audio-group.lua
 	install -pm0644 conf/aurora-network-sinks.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-network-sinks.lua
 	install -pm0644 conf/aurora-raw-speakers.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-raw-speakers.lua
+	install -pm0644 conf/aurora-speaker-rates.lua $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-speaker-rates.lua
 	install -pm0644 conf/pipewire.conf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire.conf.d/99-aurora.conf
 	install -pm0644 conf/pipewire.conf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire-pulse.conf.d/99-aurora.conf
 	install -dDm0755 $(DESTDIR)/$(DATA_DIR)/pipewire/client.conf.d/
@@ -103,6 +104,7 @@ uninstall:
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/node/aurora-audio-group.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-network-sinks.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-raw-speakers.lua
+	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/default-nodes/aurora-speaker-rates.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/asahi-headphone-law.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/lib/asahi-headphone-utils.lua
 	rm -rf $(DESTDIR)/$(DATA_DIR)/pipewire/pipewire.conf.d/99-aurora.conf
