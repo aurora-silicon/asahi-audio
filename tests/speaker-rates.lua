@@ -1,0 +1,319 @@
+-- SPDX-License-Identifier: MIT
+-- Unit tests for conf/aurora-speaker-rates.lua.
+-- Run: lua tests/speaker-rates.lua conf/aurora-speaker-rates.lua
+
+local hooks = {}
+Log = {
+  open_topic = function ()
+    return {
+      info = function () end,
+      warning = function () end,
+      notice = function () end,
+    }
+  end,
+}
+EventInterest = function (o) return o end
+Constraint = function (c) return c end
+SimpleEventHook = function (o)
+  o.register = function () hooks [o.name] = o end
+  return o
+end
+Json = {
+  Raw = function (text)
+    local name = type (text) == "string" and text:match ('"name"%s*:%s*"([^"]*)"') or nil
+    return {
+      is_object = function () return name ~= nil end,
+      parse = function () return { name = name } end,
+    }
+  end,
+}
+
+local client_errors = {}
+local destroyed_nodes = {}
+package.loaded ["common-utils"] = {
+  parseBool = function (v)
+    return v == true or v == "true" or v == "1"
+  end,
+}
+package.loaded ["linking-utils"] = {
+  unwrap_select_target_event = function (_, ev)
+    return ev._source, nil, ev._si, ev._si_props, ev._si_flags, ev._target
+  end,
+  sendClientError = function (_, node, code, msg)
+    table.insert (client_errors, { node = node, code = code, msg = msg })
+  end,
+}
+
+dofile (arg [1] or "conf/aurora-speaker-rates.lua")
+
+local function expect (got, want, label)
+  assert (got == want, string.format ("%s: got %q, want %q", label, tostring (got), tostring (want)))
+  print ("PASS " .. label)
+end
+
+-- 1. Pure predicate checks (capability-driven, no board/chip gating)
+expect (fixedSpeakerRate ({
+  ["media.class"] = "Audio/Sink",
+  ["node.name"] = "sgv2.voicing.j316",
+  ["node.force-rate"] = "48000",
+  ["sgv2.machine"] = "j316",
+}), 48000, "sgv2 voicing sink with node.force-rate=48000")
+
+expect (fixedSpeakerRate ({
+  ["media.class"] = "Audio/Sink",
+  ["node.name"] = "sgv2.voicing.j316",
+  ["audio.allowed-rates"] = "[ 44100, 48000, 88200, 96000 ]",
+  ["sgv2.machine"] = "j316",
+}), nil, "future multi-rate sgv2 voicing sink is not clamped")
+
+expect (fixedSpeakerRate ({
+  ["media.class"] = "Audio/Sink",
+  ["node.name"] = "audio_effect.j700-convolver",
+  ["audio.allowed-rates"] = "[48000]",
+}), 48000, "single-rate convolver speaker sink")
+
+expect (fixedSpeakerRate ({
+  ["media.class"] = "Audio/Sink",
+  ["node.name"] = "audio_effect.j316-convolver",
+  ["audio.allowed-rates"] = "[96000, 88200, 48000, 44100]",
+}), nil, "multi-rate legacy convolver is not clamped")
+
+expect (fixedSpeakerRate ({
+  ["media.class"] = "Audio/Sink",
+  ["node.name"] = "alsa_output.platform-sound.HiFi__Headphones__sink",
+}), nil, "headphone jack is not clamped")
+
+expect (fixedSpeakerRate ({
+  ["media.class"] = "Audio/Sink/Internal",
+  ["node.name"] = "sgv2.speaker.j316",
+  ["node.force-rate"] = "48000",
+}), nil, "internal protection sink is ignored")
+
+expect (streamForcedRate ({ ["node.rate"] = "1/44100" }), nil, "unforced stream")
+expect (streamForcedRate ({ ["node.force-rate"] = "44100", ["node.rate"] = "1/44100" }), 44100, "explicit force-rate")
+expect (streamForcedRate ({ ["node.force-rate"] = "0", ["node.rate"] = "1/88200" }), 88200, "force-rate=0 forces node.rate")
+
+-- 2. Simulated WirePlumber world
+local NATIVE = "[ 44100, 48000, 88200, 96000, 176400, 192000 ]"
+local settings_kv = {
+  ["clock.allowed-rates"] = NATIVE,
+  ["clock.force-rate"] = "0",
+}
+local default_kv = {
+  ["default.audio.sink"] = '{"name":"sgv2.voicing.j316"}',
+}
+
+local function makeMeta (tbl)
+  return {
+    find = function (_, subject, key)
+      assert (subject == 0)
+      return tbl [key]
+    end,
+    set = function (_, subject, key, _, val)
+      assert (subject == 0)
+      tbl [key] = val
+    end,
+  }
+end
+
+local settings_meta = makeMeta (settings_kv)
+local default_meta = makeMeta (default_kv)
+
+local SPEAKERS = {
+  id = 10,
+  bound_id = 40,
+  properties = {
+    ["node.name"] = "sgv2.voicing.j316",
+    ["media.class"] = "Audio/Sink",
+    ["node.force-rate"] = "48000",
+    ["sgv2.stage"] = "voicing-pre",
+    ["sgv2.machine"] = "j316",
+  },
+}
+local HEADPHONES = {
+  id = 11,
+  bound_id = 41,
+  properties = {
+    ["node.name"] = "ExternalHeadphones",
+    ["media.class"] = "Audio/Sink",
+  },
+}
+
+local all_nodes = { SPEAKERS, HEADPHONES }
+local live_links = {}
+
+local function makeSource ()
+  return {
+    call = function (_, method, kind)
+      assert (method == "get-object-manager")
+      if kind == "metadata" then
+        return {
+          lookup = function (_, interest)
+            local name = interest [1] [3]
+            if name == "settings" then return settings_meta end
+            if name == "default" then return default_meta end
+            return nil
+          end,
+        }
+      elseif kind == "node" then
+        return {
+          lookup = function (_, interest)
+            local k, v = interest [1] [1], interest [1] [3]
+            for _, n in ipairs (all_nodes) do
+              if k == "node.name" and n.properties ["node.name"] == v then
+                return n
+              elseif k == "bound-id" and n.bound_id == v then
+                return n
+              end
+            end
+            return nil
+          end,
+        }
+      elseif kind == "link" then
+        return {
+          iterate = function ()
+            local i = 0
+            return function ()
+              i = i + 1
+              return live_links [i]
+            end
+          end,
+        }
+      end
+    end,
+  }
+end
+
+local source = makeSource ()
+
+-- Initial speakers default clamps clock.allowed-rates and saves native list
+hooks ["default-nodes/aurora-speaker-rates"].execute {
+  get_source = function () return source end,
+}
+expect (settings_kv ["clock.allowed-rates"], "[ 48000 ]", "speakers default clamps clock.allowed-rates")
+expect (settings_kv [NATIVE_RATES_KEY], NATIVE, "native rates saved in metadata for WP restart")
+expect (settings_kv ["clock.force-rate"], "0", "clock.force-rate remains 0 while idle")
+
+-- Switch default to Headphones restores native list
+default_kv ["default.audio.sink"] = '{"name":"ExternalHeadphones"}'
+hooks ["default-nodes/aurora-speaker-rates"].execute {
+  get_source = function () return source end,
+}
+expect (settings_kv ["clock.allowed-rates"], NATIVE, "headphones default restores native rates")
+
+-- Forced 44.1 kHz stream (Lyra without resample.disable) targets Speakers while Headphones is default
+local lyra_node = {
+  bound_id = 80,
+  properties = {
+    ["node.name"] = "lyra",
+    ["node.rate"] = "1/44100",
+    ["node.force-rate"] = "44100",
+  },
+  request_destroy = function (self) table.insert (destroyed_nodes, self) end,
+}
+table.insert (all_nodes, lyra_node)
+local lyra_si = {
+  id = 200,
+  get_associated_proxy = function (_, what) if what == "node" then return lyra_node end end,
+}
+local flags = {}
+hooks ["linking/aurora-speaker-rates-before"].execute {
+  _source = source,
+  _si = lyra_si,
+  _si_props = { ["item.node.direction"] = "output", ["node.name"] = "lyra" },
+  _si_flags = flags,
+  _target = SPEAKERS,
+  set_data = function () end,
+  stop_processing = function () end,
+}
+expect (settings_kv ["clock.allowed-rates"], "[ 48000 ]", "forced stream targeting speakers clamps allowed-rates")
+expect (settings_kv ["clock.force-rate"], "48000", "forced stream targeting speakers sets clock.force-rate=48000 before link")
+
+-- Simulate live link created on server
+live_links = {
+  { properties = { ["link.output.node"] = "80", ["link.input.node"] = "40" } },
+}
+
+-- Move stream off Speakers to Headphones: prepare-link removed WpSiStandardLink asynchronously,
+-- so server still holds the live link for a few ms -> clock.force-rate MUST stay 48000!
+hooks ["linking/aurora-speaker-rates-after"].execute {
+  _source = source,
+  _si = lyra_si,
+  _si_props = { ["item.node.direction"] = "output" },
+  _si_flags = { peer_id = nil },
+  _target = HEADPHONES,
+}
+expect (settings_kv ["clock.force-rate"], "48000", "clock.force-rate stays held while live speaker link exists")
+
+-- Now PipeWire server finishes removing the link -> link-removed releases force-rate & restores native
+live_links = {}
+hooks ["default-nodes/aurora-speaker-rates-link"].execute {
+  get_source = function () return source end,
+}
+expect (settings_kv ["clock.force-rate"], "0", "link-removed clears clock.force-rate")
+expect (settings_kv ["clock.allowed-rates"], NATIVE, "link-removed restores native allowed-rates")
+
+-- Strict stream (resample.disable = true at 44.1 kHz) on Speakers gets clear error and is refused
+local strict_node = {
+  bound_id = 81,
+  properties = {
+    ["node.name"] = "lyra-strict",
+    ["node.rate"] = "1/44100",
+    ["node.force-rate"] = "44100",
+    ["resample.disable"] = "true",
+  },
+  request_destroy = function (self) table.insert (destroyed_nodes, self) end,
+}
+local strict_si = {
+  id = 201,
+  get_associated_proxy = function (_, what) if what == "node" then return strict_node end end,
+}
+local stopped = false
+local target_cleared = false
+hooks ["linking/aurora-speaker-rates-before"].execute {
+  _source = source,
+  _si = strict_si,
+  _si_props = { ["item.node.direction"] = "output", ["node.name"] = "lyra-strict" },
+  _si_flags = { has_defined_target = true },
+  _target = SPEAKERS,
+  set_data = function (_, k, v) if k == "target" and v == nil then target_cleared = true end end,
+  stop_processing = function () stopped = true end,
+}
+expect (target_cleared, true, "strict incompatible stream clears target")
+expect (stopped, true, "strict incompatible stream stops link processing")
+expect (#client_errors, 1, "strict incompatible stream sends clear client error")
+expect (client_errors [1].code, -22, "strict incompatible stream returns -EINVAL")
+expect (#destroyed_nodes, 1, "strict incompatible stream destroys incompatible node")
+
+-- Strict stream at 48 kHz on Speakers is allowed
+local strict48_node = {
+  bound_id = 82,
+  properties = {
+    ["node.name"] = "lyra-strict-48",
+    ["node.rate"] = "1/48000",
+    ["node.force-rate"] = "48000",
+    ["resample.disable"] = "true",
+  },
+  request_destroy = function (self) table.insert (destroyed_nodes, self) end,
+}
+local strict48_si = {
+  id = 202,
+  get_associated_proxy = function (_, what) if what == "node" then return strict48_node end end,
+}
+stopped = false
+hooks ["linking/aurora-speaker-rates-before"].execute {
+  _source = source,
+  _si = strict48_si,
+  _si_props = { ["item.node.direction"] = "output", ["node.name"] = "lyra-strict-48" },
+  _si_flags = {},
+  _target = SPEAKERS,
+  set_data = function () end,
+  stop_processing = function () stopped = true end,
+}
+expect (stopped, false, "strict 48 kHz stream is allowed on 48 kHz speakers")
+expect (settings_kv ["clock.force-rate"], "0", "matching 48 kHz forced stream needs no global clock.force-rate")
+hooks ["linking/aurora-speaker-rates-removed"].execute {
+  get_subject = function () return strict48_si end,
+  get_source = function () return source end,
+}
+expect (settings_kv ["clock.allowed-rates"], NATIVE, "removing speaker stream restores native rates")
