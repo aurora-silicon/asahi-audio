@@ -30,12 +30,18 @@
 --    - otherwise: hold clock.force-rate = <rate> before linking until the
 --      stream leaves the speakers, so PipeWire converts it cleanly and keeps
 --      the speaker protection graph running undisturbed at <rate>.
+-- 4. A clock.force-rate the user set (pw-metadata -n settings 0
+--    clock.force-rate 96000) stays as it is on every other output. Only while
+--    a fixed-rate speaker sink is the default or targeted is <rate> held in
+--    its place; the user's rate is kept in settings metadata under
+--    aurora.user-force-rate meanwhile, and then set again.
 
 cutils = require ("common-utils")
 lutils = require ("linking-utils")
 log = Log.open_topic ("s-default-nodes")
 
 NATIVE_RATES_KEY = "aurora.native-allowed-rates"
+USER_FORCE_KEY = "aurora.user-force-rate"
 
 -- Active playback session items targeting a fixed-rate speaker sink:
 -- si.id -> { rate = <Hz>, forced = <bool>, peer_id = <target si.id> }
@@ -48,6 +54,13 @@ native_allowed_rates = nil
 -- trigger redundant PipeWire graph recalculations.
 applied_allowed = nil
 applied_force = nil
+
+-- clock.force-rate as the user set it ("0": none), nil until first read.
+user_force_rate = nil
+
+-- The clock.force-rate values written here that PipeWire has not reported
+-- back yet, oldest first: any other value it reports was set by the user.
+force_writes = {}
 
 local function objectManager (kind, source)
   source = source or Plugin.find ("standard-event-source")
@@ -207,12 +220,45 @@ local function captureNativeRates (settings_meta)
   end
 end
 
+local function parseForceRate (value)
+  local n = tonumber (value)
+  return n and n > 0 and tostring (math.floor (n)) or "0"
+end
+
+local function captureUserForceRate (settings_meta)
+  if user_force_rate then
+    return
+  end
+  applied_force = parseForceRate (settings_meta:find (0, "clock.force-rate"))
+  -- The key is there if WirePlumber stopped while the speakers' rate was held.
+  user_force_rate = parseForceRate (
+      settings_meta:find (0, USER_FORCE_KEY) or applied_force)
+end
+
+-- PipeWire reported a new clock.force-rate. By then a later write may already
+-- be on its way, so go by the reported value, not by the current one.
+local function forceRateChanged (value)
+  value = parseForceRate (value)
+  for i, written in ipairs (force_writes) do
+    if written == value then
+      -- ours; the ones before it changed nothing
+      table.move (force_writes, i + 1, #force_writes + i, 1)
+      return
+    end
+  end
+  user_force_rate = value
+  if #force_writes == 0 then
+    applied_force = value
+  end
+end
+
 function syncSettings (source)
   local settings_meta = findMetadata ("settings", source)
   if not settings_meta then
     return
   end
   captureNativeRates (settings_meta)
+  captureUserForceRate (settings_meta)
 
   local required_rate = nil
   local force_rate = nil
@@ -274,7 +320,13 @@ function syncSettings (source)
     want_allowed = native_allowed_rates
   end
 
-  local want_force = force_rate and tostring (force_rate) or "0"
+  -- The rate the user forces would tear down the speaker graph like a
+  -- stream's: hold the speakers' own rate in its place.
+  if user_force_rate ~= "0" then
+    force_rate = force_rate or required_rate
+  end
+  local want_force = force_rate and tostring (force_rate) or user_force_rate
+  local saved_force = force_rate and user_force_rate or nil
 
   if want_allowed and want_allowed ~= applied_allowed then
     local cur = settings_meta:find (0, "clock.allowed-rates")
@@ -285,12 +337,13 @@ function syncSettings (source)
     applied_allowed = want_allowed
   end
 
+  if settings_meta:find (0, USER_FORCE_KEY) ~= saved_force then
+    settings_meta:set (0, USER_FORCE_KEY, saved_force and "", saved_force)
+  end
   if want_force ~= applied_force then
-    local cur = settings_meta:find (0, "clock.force-rate")
-    if cur ~= want_force then
-      log:info ("speaker-rates: clock.force-rate -> " .. want_force)
-      settings_meta:set (0, "clock.force-rate", "", want_force)
-    end
+    log:info ("speaker-rates: clock.force-rate -> " .. want_force)
+    table.insert (force_writes, want_force)
+    settings_meta:set (0, "clock.force-rate", "", want_force)
     applied_force = want_force
   end
 end
@@ -461,9 +514,9 @@ SimpleEventHook {
             settings_meta:set (0, NATIVE_RATES_KEY, "", cur)
           end
         end
-        local cur_force = settings_meta:find (0, "clock.force-rate")
-        if cur_force and cur_force ~= applied_force then
-          applied_force = cur_force
+        if props ["event.subject.key"] == "clock.force-rate" then
+          captureUserForceRate (settings_meta)
+          forceRateChanged (props ["event.subject.value"])
         end
       end
     end

@@ -12,6 +12,9 @@
 #    directions with zero -EPERM and zero WirePlumber Lua errors.
 # 6. Explicit targeting of speakers while Headphones is default clamps while
 #    active and restores on exit; WirePlumber restarts preserve native rates.
+# 7. A clock.force-rate the user sets holds on Headphones, gives way to the
+#    speakers' rate on Speakers, and is back afterwards, also when WirePlumber
+#    restarted in between.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -202,8 +205,11 @@ wireplumber -p policy >"$TD/wp.log" 2>&1 &
 WP_PID=$!
 sleep 0.8
 
-pw-link "sgv2.protect.sim.out:output_AUX0" "sgv2.speaker.sim:playback_AUX0"
-pw-link "sgv2.protect.sim.out:output_AUX1" "sgv2.speaker.sim:playback_AUX1"
+link_speakers() {
+    pw-link "sgv2.protect.sim.out:output_AUX0" "sgv2.speaker.sim:playback_AUX0"
+    pw-link "sgv2.protect.sim.out:output_AUX1" "sgv2.speaker.sim:playback_AUX1"
+}
+link_speakers
 sleep 0.4
 
 NATIVE="[ 44100, 48000, 88200, 96000, 176400, 192000 ]"
@@ -324,6 +330,37 @@ check_eq "after WP restart -> Headphones" "$(get_setting clock.allowed-rates)" "
 
 ep="$(grep -c "Operation not permitted" "$TD/pw.log" || true)"
 [ "$ep" -eq 0 ] || { echo "FAIL: $ep EPERM errors in pw.log" >&2; exit 1; }
+
+# A clock.force-rate the user sets. It is global, so the idle speaker graph
+# refuses it (EPERM) while another output uses it; it must run at its own rate
+# again as soon as the speakers are used.
+link_speakers  # gone with the WirePlumber restart above
+user_forces() {
+    pw-metadata -n settings 0 clock.force-rate "$1" >/dev/null
+    sleep 0.3
+}
+pw-cat -p --rate 48000 --channels 2 --format s16 --raw \
+    -P "{ media.role=Music }" - < /dev/zero >/dev/null 2>&1 &
+CPID=$!
+sleep 0.4
+user_forces 96000
+check_eq "user-forced rate on Headphones" "$(get_setting clock.force-rate)" "96000"
+check_sink_rate "user-forced rate is used" "ExternalHeadphones" "96000"
+set_default_sink "sgv2.voicing.sim"
+check_eq "user-forced rate -> Speakers" "$(get_setting clock.force-rate)" "48000"
+check_sink_rate "Speakers keep their rate" "sgv2.speaker.sim" "48000"
+kill "$WP_PID"; wait "$WP_PID" 2>/dev/null || true
+wireplumber -p policy >>"$TD/wp.log" 2>&1 &
+WP_PID=$!
+sleep 0.8
+check_eq "after WP restart (speakers) force-rate" "$(get_setting clock.force-rate)" "48000"
+set_default_sink "ExternalHeadphones"
+check_eq "user-forced rate back on Headphones" "$(get_setting clock.force-rate)" "96000"
+check_sink_rate "and used again" "ExternalHeadphones" "96000"
+user_forces 0
+check_eq "user ends the forced rate" "$(get_setting clock.force-rate)" "0"
+kill "$CPID" 2>/dev/null || true; wait "$CPID" 2>/dev/null || true
+
 lua_errs="$(grep -c "_wplua_errhandler" "$TD/wp.log" || true)"
 [ "$lua_errs" -eq 0 ] || { echo "FAIL: $lua_errs wplua errors in wp.log" >&2; exit 1; }
 echo "ALL PASS"

@@ -317,3 +317,109 @@ hooks ["linking/aurora-speaker-rates-removed"].execute {
   get_source = function () return source end,
 }
 expect (settings_kv ["clock.allowed-rates"], NATIVE, "removing speaker stream restores native rates")
+
+-- 3. clock.force-rate set by the user. PipeWire reports every change of a
+-- setting back later, in order, whoever made it. Nothing was reported above, so
+-- load the script afresh.
+local reports = {}
+local function write (tbl, key, value)
+  if tbl [key] ~= value then
+    tbl [key] = value
+    table.insert (reports, { key = key, value = value })
+  end
+end
+settings_meta.set = function (_, _, key, _, value) write (settings_kv, key, value) end
+
+local function reportNext ()
+  local r = table.remove (reports, 1)
+  hooks ["default-nodes/aurora-speaker-rates-metadata"].execute {
+    get_properties = function ()
+      return {
+        ["metadata.name"] = "settings",
+        ["event.type"] = "metadata-changed",
+        ["event.subject.key"] = r.key,
+        ["event.subject.value"] = r.value,
+      }
+    end,
+    get_source = function () return source end,
+  }
+  return r.key
+end
+local function reportAll ()
+  for _ = 1, 50 do
+    if #reports == 0 then return end
+    reportNext ()
+  end
+  error ("the script never stops writing settings")
+end
+local function userForces (rate)
+  write (settings_kv, "clock.force-rate", rate)
+  reportAll ()
+end
+local function setDefault (name)
+  default_kv ["default.audio.sink"] = '{"name":"' .. name .. '"}'
+  hooks ["default-nodes/aurora-speaker-rates"].execute {
+    get_source = function () return source end,
+  }
+end
+
+dofile (arg [1] or "conf/aurora-speaker-rates.lua")
+userForces ("96000")
+expect (settings_kv ["clock.force-rate"], "96000", "a rate the user forces on headphones stays")
+
+setDefault ("sgv2.voicing.j316")
+expect (settings_kv ["clock.force-rate"], "48000", "the speakers hold their own rate instead")
+reportAll ()
+expect (settings_kv ["clock.force-rate"], "48000", "the speakers' rate stays held")
+setDefault ("ExternalHeadphones")
+reportAll ()
+expect (settings_kv ["clock.force-rate"], "96000", "the user's rate is back on headphones")
+expect (settings_kv [USER_FORCE_KEY], nil, "nothing is left to restore")
+
+-- Outputs switched faster than PipeWire reports: the late report of a held
+-- rate is neither the user's choice nor the current value.
+userForces ("0")
+expect (settings_kv ["clock.force-rate"], "0", "the user can end the forced rate")
+userForces ("96000")
+setDefault ("sgv2.voicing.j316")
+setDefault ("ExternalHeadphones")
+repeat until reportNext () == "clock.force-rate"
+setDefault ("sgv2.voicing.j316")
+expect (settings_kv ["clock.force-rate"], "48000", "a late report does not stop the speakers' rate")
+reportAll ()
+setDefault ("ExternalHeadphones")
+reportAll ()
+expect (settings_kv ["clock.force-rate"], "96000", "late reports do not replace the user's rate")
+
+-- The user's change and an output switch cross each other
+setDefault ("sgv2.voicing.j316")
+reportAll ()
+write (settings_kv, "clock.force-rate", "192000")
+setDefault ("ExternalHeadphones")
+reportAll ()
+expect (settings_kv ["clock.force-rate"], "192000", "a change made during a switch is kept")
+
+-- A change made while the speakers are in use applies after them
+setDefault ("sgv2.voicing.j316")
+reportAll ()
+userForces ("88200")
+expect (settings_kv ["clock.force-rate"], "48000", "a rate forced on the speakers is not used there")
+setDefault ("ExternalHeadphones")
+reportAll ()
+expect (settings_kv ["clock.force-rate"], "88200", "it applies once the speakers are left")
+setDefault ("sgv2.voicing.j316")
+reportAll ()
+userForces ("0")
+setDefault ("ExternalHeadphones")
+reportAll ()
+expect (settings_kv ["clock.force-rate"], "0", "a forced rate ended on the speakers stays ended")
+
+-- WirePlumber restarts while the speakers' rate is held
+userForces ("96000")
+setDefault ("sgv2.voicing.j316")
+reportAll ()
+dofile (arg [1] or "conf/aurora-speaker-rates.lua")
+setDefault ("ExternalHeadphones")
+reportAll ()
+expect (settings_kv ["clock.force-rate"], "96000", "the user's rate survives a WirePlumber restart")
+expect (settings_kv ["clock.allowed-rates"], NATIVE, "and so do the native rates")
