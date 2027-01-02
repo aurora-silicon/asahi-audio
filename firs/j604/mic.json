@@ -40,6 +40,16 @@
         }
       },
       {
+        "type": "builtin",
+        "label": "bq_lowshelf",
+        "name": "tone",
+        "control": {
+          "Freq": 490,
+          "Gain": 4.5,
+          "Q": 0.6
+        }
+      },
+      {
         "type": "lv2",
         "plugin": "http://lsp-plug.in/plugins/lv2/limiter_mono",
         "name": "lim",
@@ -68,6 +78,10 @@
       },
       {
         "output": "hpf:Out",
+        "input": "tone:In"
+      },
+      {
+        "output": "tone:Out",
         "input": "lim:in"
       }
     ],
