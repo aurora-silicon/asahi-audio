@@ -34,10 +34,10 @@ aliases-j316:
 	make -f $$PWD/Makefile -C firs/j316 graph-j416.json mic-j416.json graph-j516.json mic-j516.json
 
 aliases-j413:
-	make -f $$PWD/Makefile -C firs/j413 graph-j613.json mic-j613.json graph-j713.json mic-j713.json
+	make -f $$PWD/Makefile -C firs/j413 graph-j613.json mic-j613.json graph-j713.json mic-j713.json mic-j813.json
 
 aliases-j415:
-	make -f $$PWD/Makefile -C firs/j415 graph-j615.json mic-j615.json mic-j715.json
+	make -f $$PWD/Makefile -C firs/j415 graph-j615.json mic-j615.json mic-j715.json mic-j815.json
 
 graph-%.json: graph.json
 	sed -E "s/([^/][jJ])$$(basename "$$PWD" | tr -d j)/\1$(patsubst graph-j%.json,%,$@)/g" $< >$@
@@ -46,7 +46,7 @@ mic-%.json: mic.json
 	sed -E "s/([^/][jJ])$$(basename "$$PWD" | tr -d j)/\1$(patsubst mic-j%.json,%,$@)/g" $< >$@
 
 clean:
-	rm -f firs/*/graph-*.json
+	rm -f firs/*/graph-*.json firs/*/mic-*.json
 
 core:
 	install -dDm0755 $(DESTDIR)/$(DATA_DIR)/wireplumber/scripts/device/
