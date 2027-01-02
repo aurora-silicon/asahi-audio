@@ -15,6 +15,8 @@
 # 7. A clock.force-rate the user sets holds on Headphones, gives way to the
 #    speakers' rate on Speakers, and is back afterwards, also when WirePlumber
 #    restarted in between.
+# 8. Streams that play while the forced rate changes move to the new output each
+#    time, also if the outputs start as slowly as real ones (needs a C compiler).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -198,7 +200,36 @@ export XDG_CONFIG_HOME="$TD/cfg" XDG_STATE_HOME="$TD/home" XDG_DATA_HOME="$TD/da
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$TD/no-bus" PIPEWIRE_REMOTE="pipewire-0"
 unset PIPEWIRE_CONFIG_DIR PIPEWIRE_CONFIG_NAME
 
-PIPEWIRE_DEBUG=2 pipewire >"$TD/pw.log" 2>&1 &
+# A null sink starts at once. This makes the sinks start as slowly as real
+# hardware, by the milliseconds in $TD/slow-ms while that file exists.
+SLOW=""
+if command -v cc >/dev/null 2>&1; then
+    cat > "$TD/slow.c" <<'C'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/timerfd.h>
+#include <unistd.h>
+int timerfd_settime(int fd, int flags, const struct itimerspec *new, struct itimerspec *old)
+{
+    int (*real)(int, int, const struct itimerspec *, struct itimerspec *) =
+        dlsym(RTLD_NEXT, "timerfd_settime");
+    FILE *f = gettid() == getpid() ? fopen(getenv("SLOW_MS_FILE"), "r") : NULL;
+    int ms = 0;
+    if (f) {
+        if (fscanf(f, "%d", &ms) == 1 && (new->it_value.tv_sec || new->it_value.tv_nsec))
+            usleep(ms * 1000);
+        fclose(f);
+    }
+    return real(fd, flags, new, old);
+}
+C
+    cc -shared -fPIC -o "$TD/slow.so" "$TD/slow.c" && SLOW="$TD/slow.so"
+fi
+
+SLOW_MS_FILE="$TD/slow-ms" LD_PRELOAD="$SLOW" PIPEWIRE_DEBUG=2 \
+    pipewire >"$TD/pw.log" 2>&1 &
 PW_PID=$!
 for _ in $(seq 1 50); do [ -S "$TD/run/pipewire-0" ] && break; sleep 0.05; done
 wireplumber -p policy >"$TD/wp.log" 2>&1 &
@@ -360,6 +391,42 @@ check_sink_rate "and used again" "ExternalHeadphones" "96000"
 user_forces 0
 check_eq "user ends the forced rate" "$(get_setting clock.force-rate)" "0"
 kill "$CPID" 2>/dev/null || true; wait "$CPID" 2>/dev/null || true
+
+# The forced rate changes with the output, which restarts the playing streams.
+# Moving one in the middle of that would leave it, and every later stream,
+# without an output. Its ports are only set up again if the two outputs differ,
+# so use one with four channels.
+player_output() {
+    pw-link -l | sed -n '/^move-test:/,/^[^ ]/s/.*|-> \([^:]*\):.*/\1/p' | sort -u | xargs
+}
+if [ -n "$SLOW" ]; then
+    pw-cli create-node adapter "{ factory.name=support.null-audio-sink \
+        node.name=Surround media.class=Audio/Sink object.linger=true \
+        audio.position=[ FL FR RL RR ] }" >/dev/null
+    for ms in 1 2 4; do
+        echo "$ms" > "$TD/slow-ms"
+        for _ in 1 2 3 4 5 6; do
+            set_default_sink "Surround"
+            user_forces 96000
+            pw-cat -p --rate 48000 --channels 2 --format s16 --raw \
+                -P "{ node.name=move-test media.role=Music }" - < /dev/zero >/dev/null 2>&1 &
+            CPID=$!
+            sleep 0.5
+            set_default_sink "sgv2.voicing.sim"
+            sleep 0.2
+            moved="$(player_output)"
+            kill "$CPID" 2>/dev/null || true; wait "$CPID" 2>/dev/null || true
+            [ "$moved" = "sgv2.voicing.sim" ] || {
+                echo "FAIL: playing stream stuck on '$moved' with outputs that start ${ms} ms late" >&2
+                exit 1
+            }
+        done
+    done
+    rm "$TD/slow-ms"
+    echo "PASS: playing stream moved 18 of 18 times with slowly starting outputs"
+else
+    echo "SKIP: no C compiler, moving streams between slow outputs not tested"
+fi
 
 lua_errs="$(grep -c "_wplua_errhandler" "$TD/wp.log" || true)"
 [ "$lua_errs" -eq 0 ] || { echo "FAIL: $lua_errs wplua errors in wp.log" >&2; exit 1; }

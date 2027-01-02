@@ -18,6 +18,16 @@ SimpleEventHook = function (o)
   o.register = function () hooks [o.name] = o end
   return o
 end
+AsyncEventHook = SimpleEventHook
+-- PipeWire's answers and the timeouts that are still due
+local syncs, timeouts = {}, {}
+Core = {
+  sync = function (f) table.insert (syncs, f) end,
+  timeout_add = function (_, f)
+    table.insert (timeouts, f)
+    return { destroy = function () timeouts = {} end }
+  end,
+}
 Json = {
   Raw = function (text)
     local name = type (text) == "string" and text:match ('"name"%s*:%s*"([^"]*)"') or nil
@@ -167,6 +177,13 @@ local function makeSource ()
               end
             end
             return nil
+          end,
+          iterate = function ()
+            local i = 0
+            return function ()
+              i = i + 1
+              return all_nodes [i]
+            end
           end,
         }
       elseif kind == "link" then
@@ -423,3 +440,94 @@ setDefault ("ExternalHeadphones")
 reportAll ()
 expect (settings_kv ["clock.force-rate"], "96000", "the user's rate survives a WirePlumber restart")
 expect (settings_kv ["clock.allowed-rates"], NATIVE, "and so do the native rates")
+
+-- 4. PipeWire suspends the playing streams and starts them again when the forced
+-- rate changes. A stream must not be moved in between.
+local function makeStream (bound_id, state)
+  local watchers = { ["state-changed"] = {}, ["pw-proxy-destroyed"] = {} }
+  local node = {
+    ["bound-id"] = bound_id,
+    state = state,
+    properties = { ["media.class"] = "Stream/Output/Audio" },
+    get_state = function (self) return self.state end,
+    connect = function (_, signal, f)
+      table.insert (watchers [signal], f)
+    end,
+  }
+  node.report = function (new)
+    local old = node.state
+    node.state = new
+    for _, f in ipairs (watchers ["state-changed"]) do f (node, old, new) end
+  end
+  node.quit = function ()
+    for _, f in ipairs (watchers ["pw-proxy-destroyed"]) do f (node) end
+  end
+  table.insert (all_nodes, node)
+  return node
+end
+local function move (node, peer, target)
+  local transition = { advanced = 0 }
+  transition.advance = function (self) self.advanced = self.advanced + 1 end
+  hooks ["linking/aurora-speaker-rates-settle"].steps.start.execute ({
+    _source = source,
+    _si = { id = 300, get_associated_proxy = function () return node end },
+    _si_flags = { peer_id = peer and peer.id },
+    _target = target,
+  }, transition)
+  return transition
+end
+local function pipewireAnswers ()
+  local due = syncs
+  syncs = {}
+  for _, f in ipairs (due) do f () end
+end
+
+local player = makeStream (90, "running")
+local paused = makeStream (91, "idle")
+expect (move (player, HEADPHONES, SPEAKERS).advanced, 1, "a move without a new rate does not wait")
+setDefault ("sgv2.voicing.j316")
+reportAll ()
+expect (settings_kv ["clock.force-rate"], "48000", "the speakers' rate restarts the streams")
+expect (move (paused, HEADPHONES, SPEAKERS).advanced, 1, "a paused stream does not wait")
+expect (move (player, nil, SPEAKERS).advanced, 1, "nor does one that was not linked yet")
+expect (move (player, SPEAKERS, SPEAKERS).advanced, 1, "nor one that stays where it is")
+
+local first = move (player, HEADPHONES, SPEAKERS)
+local again = move (player, HEADPHONES, SPEAKERS)
+expect (first.advanced, 0, "a playing stream waits for PipeWire's answer")
+player.report ("suspended")
+pipewireAnswers ()
+expect (first.advanced, 0, "and until it is started again")
+player.report ("running")
+expect (first.advanced, 1, "then it is moved")
+expect (again.advanced, 1, "also if it was handled twice meanwhile")
+player.report ("suspended")
+player.report ("running")
+expect (first.advanced + again.advanced, 2, "each move goes on only once")
+expect (#timeouts, 0, "no timeout is left behind")
+expect (move (player, HEADPHONES, SPEAKERS).advanced, 1, "the next move does not wait")
+
+setDefault ("ExternalHeadphones")
+reportAll ()
+local quick = move (player, SPEAKERS, HEADPHONES)
+pipewireAnswers ()
+expect (quick.advanced, 1, "a stream that is running once PipeWire answers does not wait longer")
+
+setDefault ("sgv2.voicing.j316")
+reportAll ()
+local stopped = move (player, HEADPHONES, SPEAKERS)
+player.report ("suspended")
+pipewireAnswers ()
+expect (stopped.advanced, 0, "a stream paused just now does not start again")
+timeouts [1] ()
+expect (stopped.advanced, 1, "so the wait ends after a while")
+
+local quitting = makeStream (92, "running")
+setDefault ("ExternalHeadphones")
+reportAll ()
+local gone = move (quitting, SPEAKERS, HEADPHONES)
+quitting.report ("suspended")
+pipewireAnswers ()
+expect (gone.advanced, 0, "another playing stream waits too")
+quitting.quit ()
+expect (gone.advanced, 1, "a stream that quits is not waited for")

@@ -42,6 +42,7 @@ log = Log.open_topic ("s-default-nodes")
 
 NATIVE_RATES_KEY = "aurora.native-allowed-rates"
 USER_FORCE_KEY = "aurora.user-force-rate"
+RESTART_TIMEOUT_MS = 1000
 
 -- Active playback session items targeting a fixed-rate speaker sink:
 -- si.id -> { rate = <Hz>, forced = <bool>, peer_id = <target si.id> }
@@ -61,6 +62,10 @@ user_force_rate = nil
 -- The clock.force-rate values written here that PipeWire has not reported
 -- back yet, oldest first: any other value it reports was set by the user.
 force_writes = {}
+
+-- Streams that were playing when a new clock.force-rate was written here, by
+-- node id: PipeWire suspends them and starts them again at the new rate.
+restarting = {}
 
 local function objectManager (kind, source)
   source = source or Plugin.find ("standard-event-source")
@@ -252,6 +257,23 @@ local function forceRateChanged (value)
   end
 end
 
+local function noteRestarts (source)
+  local nodes = objectManager ("node", source)
+  if not nodes then
+    return
+  end
+  local noted = {}
+  for node in nodes:iterate () do
+    local id = node ["bound-id"]
+    local class = node.properties ["media.class"] or ""
+    if restarting [id] or (class:find ("^Stream/") and
+        node:get_state () == "running") then
+      noted [id] = true
+    end
+  end
+  restarting = noted
+end
+
 function syncSettings (source)
   local settings_meta = findMetadata ("settings", source)
   if not settings_meta then
@@ -343,6 +365,7 @@ function syncSettings (source)
   if want_force ~= applied_force then
     log:info ("speaker-rates: clock.force-rate -> " .. want_force)
     table.insert (force_writes, want_force)
+    noteRestarts (source)
     settings_meta:set (0, "clock.force-rate", "", want_force)
     applied_force = want_force
   end
@@ -416,6 +439,72 @@ SimpleEventHook {
     }
     syncSettings (source)
   end
+}:register ()
+
+-- Do not move a stream while PipeWire restarts it at a new rate. It reports
+-- "suspended" first and "running" later. In between, WirePlumber would not
+-- suspend it before giving it the ports for the new target. The stream, already
+-- started, refuses them, and WirePlumber waits for them forever and links no
+-- other stream either.
+AsyncEventHook {
+  name = "linking/aurora-speaker-rates-settle",
+  after = "linking/aurora-speaker-rates-before",
+  before = "linking/prepare-link",
+  interests = {
+    EventInterest {
+      Constraint { "event.type", "=", "select-target" },
+    },
+  },
+  steps = {
+    start = {
+      next = "none",
+      execute = function (event, transition)
+        local _, _, si, _, si_flags, target =
+            lutils:unwrap_select_target_event (event)
+        local node = si and si:get_associated_proxy ("node")
+        local id = node and node ["bound-id"]
+        if not id or not restarting [id] or not target or
+            not si_flags.peer_id or si_flags.peer_id == target.id then
+          transition:advance ()
+          return
+        end
+
+        local done = false
+        local timeout = nil
+        local function finish ()
+          if not done then
+            done = true
+            restarting [id] = nil
+            if timeout then
+              timeout:destroy ()
+            end
+            transition:advance ()
+          end
+        end
+        -- PipeWire has seen the new rate once it answers, and the stream's
+        -- state is current. A stream paused just now does not start again.
+        Core.sync (function ()
+          if node:get_state () ~= "suspended" then
+            finish ()
+            return
+          end
+          log:info (si, "speaker-rates: waiting for the stream to restart")
+          node:connect ("state-changed", function (_, _, state)
+            if state ~= "suspended" then
+              finish ()
+            end
+          end)
+          node:connect ("pw-proxy-destroyed", finish)
+          timeout = Core.timeout_add (RESTART_TIMEOUT_MS, function ()
+            timeout = nil
+            log:info (si, "speaker-rates: the stream did not restart")
+            finish ()
+            return false
+          end)
+        end)
+      end,
+    },
+  },
 }:register ()
 
 -- After prepare-link has removed any previous link (and before link-target
